@@ -1,0 +1,1688 @@
+﻿#requires -Version 5.1
+# CEBEP | URSS Store - Windows launcher, runtime manager and maintenance tools.
+# Runtime metadata is based on the publicly published VODKA runtime catalog.
+# Binaries are downloaded on demand, SHA-256 checked, and installed only to a user-selected folder.
+
+$ErrorActionPreference = 'Stop'
+
+try {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+} catch {
+    Write-Error "Não foi possível carregar os componentes gráficos do Windows: $($_.Exception.Message)"
+    exit 1
+}
+
+[System.Windows.Forms.Application]::EnableVisualStyles()
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$global:AppVersion = '0.9.0'
+$global:AppData = Join-Path $env:LOCALAPPDATA 'CEBEP\URSS Store'
+$global:TempRoot = Join-Path $env:TEMP 'CEBEP-URSS-Store'
+New-Item -ItemType Directory -Path $global:AppData -Force | Out-Null
+New-Item -ItemType Directory -Path $global:TempRoot -Force | Out-Null
+$global:IsBusy = $false
+$global:CancelOperation = $false
+$global:ProgressBar = $null
+$global:StatusLabel = $null
+$global:CurrentTargetBox = $null
+$global:TargetPath = ''
+$global:MainContent = $null
+$global:PageTitle = $null
+$global:PageSubtitle = $null
+$global:NavButtons = @{}
+$global:CurrentPage = 'home'
+
+# Palette
+$global:C = @{
+    Background = [System.Drawing.Color]::FromArgb(9, 10, 14)
+    Sidebar    = [System.Drawing.Color]::FromArgb(13, 15, 20)
+    Panel      = [System.Drawing.Color]::FromArgb(20, 22, 28)
+    Panel2     = [System.Drawing.Color]::FromArgb(29, 32, 40)
+    Border     = [System.Drawing.Color]::FromArgb(57, 45, 47)
+    Text       = [System.Drawing.Color]::FromArgb(246, 242, 235)
+    Muted      = [System.Drawing.Color]::FromArgb(157, 161, 169)
+    Accent     = [System.Drawing.Color]::FromArgb(157, 22, 42)
+    Accent2    = [System.Drawing.Color]::FromArgb(224, 55, 69)
+    Green      = [System.Drawing.Color]::FromArgb(105, 181, 132)
+    Yellow     = [System.Drawing.Color]::FromArgb(218, 177, 100)
+}
+
+function global:New-Member {
+    param([string]$Name, [string]$Entry, [string]$Sha256)
+    return @{ Name = $Name; Entry = $Entry; Sha256 = $Sha256.ToLowerInvariant() }
+}
+
+# Catalog: 12 packages, including the two separate DLSS Neural Rendering variants.
+$global:Packages = @(
+    @{
+        Id='agility'; Title='Direct3D 12 Agility SDK 1.620.2'; Vendor='Microsoft'; Tag='DIRECTX 12';
+        Detail='Componente Direct3D 12 usado por aplicações e jogos que adotam o Agility SDK.';
+        Folder='D3D12'; Kind='Archive'; Url='https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg'; ArchiveSha='';
+        Members=@(
+            (New-Member 'D3D12Core.dll' 'build/native/bin/x64/D3D12Core.dll' '70a6d47d335b4a15180544c01a35b84474522a369dc582d85fe057313a3aeaa0'),
+            (New-Member 'LICENSE.txt' 'LICENSE.txt' 'c30b054818f141f016901bbb6260069bed3bdb0ee30bbad52f389258ec1a50af')
+        )
+    },
+    @{
+        Id='sdl'; Title='SDL3 3.4.20'; Vendor='SDL'; Tag='CONTROLES';
+        Detail='Biblioteca de janela, entrada e controle para jogos compatíveis.';
+        Folder=''; Kind='Archive'; Url='https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20-win32-x64.zip'; ArchiveSha='';
+        Members=@(
+            (New-Member 'SDL3.dll' 'SDL3.dll' '66844f10251cc1c10619ed5d8e4e3224f564900ee6d69ba87d63de782addae40'),
+            (New-Member 'sdl3-license.txt' 'LICENSE.txt' '1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd')
+        )
+    },
+    @{
+        Id='dlss'; Title='NVIDIA DLSS 310.9.16'; Vendor='NVIDIA'; Tag='RTX';
+        Detail='Upscaling DLSS para placas GeForce RTX compatíveis.';
+        Folder='dlss'; Kind='Files'; Base='https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel';
+        Members=@((New-Member 'nvngx_dlss.dll' '' 'd00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e'))
+    },
+    @{
+        Id='dlss-rr'; Title='NVIDIA DLSS Ray Reconstruction 310.9.16'; Vendor='NVIDIA'; Tag='RTX';
+        Detail='Redução de ruído em reflexos e iluminação com Ray Reconstruction.';
+        Folder='dlss'; Kind='Files'; Base='https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel';
+        Members=@((New-Member 'nvngx_dlssd.dll' '' 'b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee'))
+    },
+    @{
+        Id='dlss-latewarp'; Title='NVIDIA Reflex 2 Frame Warp 310.7'; Vendor='NVIDIA'; Tag='RTX / OPCIONAL';
+        Detail='Recurso experimental opcional para reduzir latência de entrada em placas RTX compatíveis.';
+        Folder='dlss'; Kind='Files'; Base='https://github.com/skuza-oss/vodka-runtimes/releases/download/latewarp-310.7';
+        Members=@((New-Member 'nvngx_latewarp.dll' '' '4cd075c1602458f731480db39c8c84965fb15c36e77c5ecc3304a6c199a893d2'))
+    },
+    @{
+        Id='dlss-nr'; Title='DLSS 5 Neural Rendering 310.9.16'; Vendor='NVIDIA'; Tag='RTX 50 / EXPERIMENTAL';
+        Detail='Variante assinada pela NVIDIA para RTX 50. Experimental e específica para aplicações compatíveis.';
+        Folder='dlss'; Kind='Archive'; Url='https://github.com/ShyVortex/dlss-unlocked/releases/download/NR-v0.10.11/dlss-unlocked-standalone-NR-v0.10.11.zip'; ArchiveSha='ccdaeed76f8a1cf4247909b11635b79aa23a727012a7baf867c8b4796f7488e4';
+        Members=@((New-Member 'nvngx_dlssnr.dll' 'OptiScaler/streamline/nvngx_dlssnr.dll' '2bc19bc09a7b89dd44f73e2ac0108fcc586e2154bdd0830f242f4f040e28789f'))
+    },
+    @{
+        Id='dlss-nr-compat'; Title='DLSS 5 Neural Rendering 310.9.16'; Vendor='NVIDIA / openNR'; Tag='RTX 20/30/40 / EXPERIMENTAL';
+        Detail='Variante openNR não assinada para RTX 20, 30 e 40. Experimental; não instalar junto à variante RTX 50.';
+        Folder='dlss-nr-compat'; Kind='Archive'; Url='https://github.com/ShyVortex/dlss-unlocked/releases/download/NR-v0.10.11/dlss-unlocked-standalone-NR-v0.10.11.zip'; ArchiveSha='ccdaeed76f8a1cf4247909b11635b79aa23a727012a7baf867c8b4796f7488e4';
+        Members=@((New-Member 'nvngx_dlssnr.dll' 'nvngx_dlssnr.dll' 'cdfa6c1ec784867182164c7836f324f087b5c9f374d0c9fe46f54999feabf3ed'))
+    },
+    @{
+        Id='dlss-int8'; Title='DLSS INT8 Accelerator 0.4.3-bugfix2'; Vendor='Comunidade'; Tag='RTX 20/30 / AVANÇADO';
+        Detail='Acelerador complementar de frame generation para RTX 20 e 30; componente avançado.';
+        Folder='dlss-int8'; Kind='Archive'; Url='https://github.com/sdli1995/dlssg_for_sm86/releases/download/0.4.3-bugfix2/dlssg-release-0.4.3-bugfix2-x64.zip'; ArchiveSha='032735c063d372d52961ca4583d449fa2f800be74d5d6373da3ee9b574bc0860';
+        Members=@(
+            (New-Member 'dlssg_sm86.dll' 'version.dll' '898190fe1521027cd6b3a2a881a2558a993be7dbf9c94ec90c6128e36f634a56'),
+            (New-Member 'dlssg_sm86/backend/sm86_backend.dll' 'dlssg_sm86/backend/sm86_backend.dll' '2e73ff16db16cf75bd9aecfdbe918520c112db4595572602bab0be311e472fdb'),
+            (New-Member 'dlssg_sm86/kernels/fg_kernels.dll' 'dlssg_sm86/kernels/fg_kernels.dll' '1b98a185873edefbfac0fbc2874b1da85289b84c963d340f87c7cc5e7eaff7b3'),
+            (New-Member 'dlssg_sm86/runtime/nvngx_dlssg.dll' 'dlssg_sm86/runtime/nvngx_dlssg.dll' 'cadee1aa6db3907babdc3285da2aebc4553d92b89c38ba3eae8abd8bba1bea72'),
+            (New-Member 'dlssg_sm86/sr/nvngx_dlss.dll' 'dlssg_sm86/sr/nvngx_dlss.dll' '858ccff96360c3098db9264cd6f13d04a027e09b6ce7ad5bbc297570e824b4f2'),
+            (New-Member 'dlssg_sm86/sr/sr_kernels.dll' 'dlssg_sm86/sr/sr_kernels.dll' 'da77fb2ee39137145545511b68a179c85942b32615ddc615dcc4807a9c48801c'),
+            (New-Member 'dlssg_sm86/rr/nvngx_dlssd.dll' 'dlssg_sm86/rr/nvngx_dlssd.dll' '8be37e0da7a04852a84e45315f7d231ca59a3c3c71f6b4ea9680e883966b3cbf'),
+            (New-Member 'dlssg_sm86/rr/rr_kernels.dll' 'dlssg_sm86/rr/rr_kernels.dll' '66450c1e516c8341323adb95eb4b872b8165ee6bec0edc0c7919368c94d4cc7a'),
+            (New-Member 'THIRD_PARTY_NOTICES.txt' 'THIRD_PARTY_NOTICES.txt' '4963071aad4988b4b2323a35eb36ae0fbb23faba3d50be03cf0d85313f5206b9')
+        )
+    },
+    @{
+        Id='fsr'; Title='AMD FidelityFX 2.4.0'; Vendor='AMD'; Tag='AMD / DIRECTX 12';
+        Detail='Upscaling FSR e frame generation em jogos que oferecem suporte.';
+        Folder='fsr'; Kind='Files'; Base='https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin';
+        Members=@(
+            (New-Member 'amd_fidelityfx_loader_dx12.dll' '' 'e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb'),
+            (New-Member 'amd_fidelityfx_upscaler_dx12.dll' '' 'aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace'),
+            (New-Member 'amd_fidelityfx_framegeneration_dx12.dll' '' 'e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6')
+        )
+    },
+    @{
+        Id='xess'; Title='Intel XeSS 3.0.2'; Vendor='Intel'; Tag='UPSCALE / FRAME GEN';
+        Detail='Upscaling XeSS e frame generation para hardware e jogos compatíveis.';
+        Folder='xess'; Kind='Archive'; Url='https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip'; ArchiveSha='88b8a373f30e33f3558a77a93e634f11b8132fc3047ea1a8edeead32b8471990';
+        Members=@(
+            (New-Member 'libxess.dll' 'bin/libxess.dll' '251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7'),
+            (New-Member 'libxess_fg.dll' 'bin/libxess_fg.dll' 'ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27'),
+            (New-Member 'libxell.dll' 'bin/libxell.dll' 'd2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7'),
+            (New-Member 'LICENSE.txt' 'LICENSE.txt' '784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df')
+        )
+    },
+    @{
+        Id='streamline'; Title='NVIDIA Streamline 2.14.16'; Vendor='NVIDIA'; Tag='DLSS / REFLEX';
+        Detail='Camada de integração para DLSS Frame Generation e NVIDIA Reflex.';
+        Folder='streamline'; Kind='Archive'; Url='https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip'; ArchiveSha='32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b';
+        Members=@(
+            (New-Member 'sl.interposer.dll' 'bin/x64/sl.interposer.dll' 'b1d7395aebd7b9722841d64dcf7433680020b6a8e421f851c16d5ba0c2182edf'),
+            (New-Member 'sl.common.dll' 'bin/x64/sl.common.dll' '38eea3b4209afc455636ea372b5933d65fcc13becec6c84d101dcfc4d8648f75'),
+            (New-Member 'sl.dlss_g.dll' 'bin/x64/sl.dlss_g.dll' '3ed9538df724993bea8a050195a6a78b9c8c8a566d5b05ade477aab3c390e90f'),
+            (New-Member 'sl.reflex.dll' 'bin/x64/sl.reflex.dll' '443577e869352436ff7ec8f4d9c90418d3e95368436ce219261e0f4f07a38122'),
+            (New-Member 'sl.pcl.dll' 'bin/x64/sl.pcl.dll' '5698c38e722318681f215c9fe68e45b9bedd51378acc699d8eee26e961e57770'),
+            (New-Member 'nvngx_dlssg.dll' 'bin/x64/nvngx_dlssg.dll' '8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7')
+        )
+    },
+    @{
+        Id='mfg'; Title='Universal MFG-Unlocker 1.7.3'; Vendor='Comunidade'; Tag='RTX 20/30/40 / AVANÇADO';
+        Detail='Desbloqueio de frame generation em certas configurações RTX. Alteração avançada e não oficial.';
+        Folder='mfg'; Kind='Archive'; Url='https://github.com/dashdogy/MFG-Unlocker/releases/download/v1.7.3/MFGUnlocker-v1.7.3.zip'; ArchiveSha='004a22747fd00aa0ea906b5d9a6f2f7ef35578631b7f3849da73cba811cd1222';
+        Members=@((New-Member 'MFGUnlocker.dll' 'MFGUnlocker.dll' 'ae31d1d40ad47c017e7a61c94b40ee828475ebc544bf4a84711c70b7fa46db7c'))
+    }
+)
+
+function global:Set-UiStatus {
+    param([string]$Text, [int]$Percent = -1)
+    if ($global:StatusLabel -and -not $global:StatusLabel.IsDisposed) { $global:StatusLabel.Text = $Text }
+    if ($global:ProgressBar -and -not $global:ProgressBar.IsDisposed -and $Percent -ge 0) {
+        $global:ProgressBar.Value = [Math]::Max(0, [Math]::Min(100, $Percent))
+    }
+    [System.Windows.Forms.Application]::DoEvents()
+}
+
+function global:Test-Sha256 {
+    param([string]$Path, [string]$Expected)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    return $actual -eq $Expected.ToLowerInvariant()
+}
+
+function global:Get-PackageFilePath {
+    param([hashtable]$Package, [hashtable]$Member, [string]$Target)
+    $relative = if ([string]::IsNullOrWhiteSpace($Package.Folder)) { $Member.Name } else { Join-Path $Package.Folder $Member.Name }
+    return Join-Path $Target $relative
+}
+
+function global:Get-PackageState {
+    param([hashtable]$Package, [string]$Target)
+    if ([string]::IsNullOrWhiteSpace($Target) -or -not (Test-Path -LiteralPath $Target -PathType Container)) { return 'AUSENTE' }
+    $all = $true
+    foreach ($member in $Package.Members) {
+        $path = Get-PackageFilePath -Package $Package -Member $member -Target $Target
+        if (-not (Test-Sha256 -Path $path -Expected $member.Sha256)) { $all = $false; break }
+    }
+    if ($all) { return 'VERIFICADO' }
+    return 'INCOMPLETO'
+}
+
+function global:Test-SafeTarget {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { throw 'Escolha a pasta do jogo/aplicativo antes de instalar.' }
+    $full = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
+    $root = [System.IO.Path]::GetPathRoot($full).TrimEnd('\')
+    if ($full -eq $root) { throw 'Não é permitido instalar runtimes na raiz de uma unidade.' }
+    $windows = [System.IO.Path]::GetFullPath($env:WINDIR).TrimEnd('\')
+    if ($full.Equals($windows, [StringComparison]::OrdinalIgnoreCase) -or $full.StartsWith($windows + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Por segurança, o CEBEP não instala arquivos dentro da pasta do Windows.'
+    }
+    return $full
+}
+
+function global:Assert-NoReparsePoint {
+    param([string]$Path, [string]$Boundary)
+    $boundaryFull = [System.IO.Path]::GetFullPath($Boundary).TrimEnd('\')
+    $current = [System.IO.Path]::GetFullPath($Path)
+    if (-not $current.StartsWith($boundaryFull + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'O caminho solicitado está fora da pasta-alvo selecionada.'
+    }
+    while ($current.StartsWith($boundaryFull + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        if (Test-Path -LiteralPath $current) {
+            $item = Get-Item -LiteralPath $current -Force
+            if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "O CEBEP não grava através de links simbólicos/junctions: $current"
+            }
+        }
+        $parent = Split-Path -Parent $current
+        if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $current) { break }
+        $current = $parent
+    }
+    if (Test-Path -LiteralPath $boundaryFull) {
+        $rootItem = Get-Item -LiteralPath $boundaryFull -Force
+        if (($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'A pasta-alvo é um link/junction. Selecione o caminho físico da pasta.'
+        }
+    }
+}
+
+function global:Receive-File {
+    param([string]$Url, [string]$Destination, [string]$DisplayName)
+    $request = [System.Net.HttpWebRequest]::Create($Url)
+    $request.UserAgent = "CEBEP-URSS-Store/$global:AppVersion"
+    $request.Timeout = 30000
+    $request.ReadWriteTimeout = 30000
+    $request.AllowAutoRedirect = $true
+    $response = $null; $inputStream = $null; $outputStream = $null
+    try {
+        Set-UiStatus "Conectando: $DisplayName" 0
+        $response = $request.GetResponse()
+        $total = [int64]$response.ContentLength
+        if ($total -gt 1100MB) { throw 'O arquivo excede o limite de segurança do CEBEP (1,1 GB).' }
+        $inputStream = $response.GetResponseStream()
+        $outputStream = [System.IO.File]::Open($Destination, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        $buffer = New-Object byte[] (128KB)
+        [int64]$received = 0
+        while (($read = $inputStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+            if ($global:CancelOperation) { throw 'Operação cancelada pelo usuário.' }
+            $outputStream.Write($buffer, 0, $read)
+            $received += $read
+            if ($received -gt 1100MB) { throw 'O download excedeu o limite de segurança do CEBEP (1,1 GB).' }
+            if ($total -gt 0) {
+                $pct = [int](($received * 100) / $total)
+                Set-UiStatus ("Baixando {0}: {1:N1} / {2:N1} MB" -f $DisplayName, ($received / 1MB), ($total / 1MB)) $pct
+            } else {
+                Set-UiStatus ("Baixando {0}: {1:N1} MB" -f $DisplayName, ($received / 1MB)) 0
+            }
+        }
+        $outputStream.Flush()
+        if ($total -gt 0 -and $received -ne $total) { throw 'Download incompleto: o tamanho recebido não corresponde ao informado pelo servidor.' }
+    } finally {
+        if ($outputStream) { $outputStream.Dispose() }
+        if ($inputStream) { $inputStream.Dispose() }
+        if ($response) { $response.Dispose() }
+    }
+}
+
+function global:Copy-VerifiedFile {
+    param([string]$SourceFile, [string]$DestinationFile, [string]$ExpectedSha, [string]$RelativePath, [string]$TargetRoot)
+    if (-not (Test-Sha256 -Path $SourceFile -Expected $ExpectedSha)) {
+        throw "Falha de integridade SHA-256: $RelativePath. O arquivo não será instalado."
+    }
+    Assert-NoReparsePoint -Path $DestinationFile -Boundary $TargetRoot
+    $parent = Split-Path -Parent $DestinationFile
+    New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    if (Test-Path -LiteralPath $DestinationFile) {
+        if (-not (Test-Path -LiteralPath $DestinationFile -PathType Leaf)) {
+            throw "O destino existe e não é um arquivo: $DestinationFile"
+        }
+        if (Test-Sha256 -Path $DestinationFile -Expected $ExpectedSha) { return 'Já estava verificado' }
+        $backupRoot = Join-Path $TargetRoot ('.cebep-backups\' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+        $targetFull = [System.IO.Path]::GetFullPath($TargetRoot).TrimEnd('\')
+        $destFull = [System.IO.Path]::GetFullPath($DestinationFile)
+        if (-not $destFull.StartsWith($targetFull + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'O caminho de backup está fora da pasta de destino selecionada.'
+        }
+        $relative = $destFull.Substring($targetFull.Length).TrimStart('\')
+        $backupPath = Join-Path $backupRoot $relative
+        Assert-NoReparsePoint -Path $backupPath -Boundary $TargetRoot
+        New-Item -ItemType Directory -Path (Split-Path -Parent $backupPath) -Force | Out-Null
+        Copy-Item -LiteralPath $DestinationFile -Destination $backupPath -Force
+    }
+    Copy-Item -LiteralPath $SourceFile -Destination $DestinationFile -Force
+    if (-not (Test-Sha256 -Path $DestinationFile -Expected $ExpectedSha)) { throw "A verificação após a cópia falhou: $RelativePath" }
+    return 'Instalado e verificado'
+}
+
+function global:Install-Package {
+    param([hashtable]$Package)
+    if ($global:IsBusy) { return }
+    $global:IsBusy = $true
+    $global:CancelOperation = $false
+    $workDir = Join-Path $global:TempRoot ([guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Path $workDir -Force | Out-Null
+        $target = Test-SafeTarget -Path $global:CurrentTargetBox.Text.Trim()
+        if (-not (Test-Path -LiteralPath $target -PathType Container)) { throw 'A pasta de destino não existe. Selecione uma pasta existente.' }
+        $warning = "Componente: $($Package.Title)`r`nDestino: $target`r`n`r`nO CEBEP irá baixar o pacote, validar o SHA-256 de todos os arquivos e somente então iniciar a cópia. Arquivos existentes diferentes serão copiados para .cebep-backups antes da substituição.`r`n`r`nEste componente pode funcionar apenas com jogos/aplicativos compatíveis. Deseja continuar?"
+        if ([System.Windows.Forms.MessageBox]::Show($warning, 'Confirmar instalação', 'YesNo', 'Question') -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+
+        # Stage every member and validate every hash before modifying the target folder.
+        $staged = @()
+        if ($Package.Kind -eq 'Archive') {
+            $archivePath = Join-Path $workDir 'package.download'
+            Receive-File -Url $Package.Url -Destination $archivePath -DisplayName $Package.Title
+            if (-not [string]::IsNullOrWhiteSpace($Package.ArchiveSha)) {
+                Set-UiStatus 'Verificando hash do pacote...' 100
+                if (-not (Test-Sha256 -Path $archivePath -Expected $Package.ArchiveSha)) { throw 'Hash SHA-256 do pacote não corresponde ao catálogo. Nada foi instalado.' }
+            }
+            $zip = [System.IO.Compression.ZipFile]::OpenRead($archivePath)
+            try {
+                foreach ($member in $Package.Members) {
+                    Set-UiStatus "Extraindo e verificando $($member.Name)..." 100
+                    $entry = $zip.GetEntry($member.Entry)
+                    if (-not $entry) { throw "O arquivo $($member.Entry) não foi encontrado no pacote." }
+                    if ([int64]$entry.Length -gt 500MB) { throw "O arquivo $($member.Name) excede o limite de 500 MB por componente." }
+                    $tempMember = Join-Path $workDir ([guid]::NewGuid().ToString('N') + '.part')
+                    $sourceStream = $entry.Open(); $destinationStream = [System.IO.File]::Create($tempMember)
+                    try { $sourceStream.CopyTo($destinationStream) } finally { $destinationStream.Dispose(); $sourceStream.Dispose() }
+                    if (-not (Test-Sha256 -Path $tempMember -Expected $member.Sha256)) { throw "Falha de integridade SHA-256: $($member.Name). Nenhum arquivo deste pacote foi instalado." }
+                    $destination = Get-PackageFilePath -Package $Package -Member $member -Target $target
+                    $relative = if ([string]::IsNullOrWhiteSpace($Package.Folder)) { $member.Name } else { Join-Path $Package.Folder $member.Name }
+                    $staged += [pscustomobject]@{ SourceFile=$tempMember; DestinationFile=$destination; ExpectedSha=$member.Sha256; RelativePath=$relative }
+                }
+            } finally { $zip.Dispose() }
+        } elseif ($Package.Kind -eq 'Files') {
+            foreach ($member in $Package.Members) {
+                $fileUrl = $Package.Base.TrimEnd('/') + '/' + $member.Name.Replace('\','/')
+                $tempMember = Join-Path $workDir ([guid]::NewGuid().ToString('N') + '.part')
+                Receive-File -Url $fileUrl -Destination $tempMember -DisplayName $member.Name
+                if (-not (Test-Sha256 -Path $tempMember -Expected $member.Sha256)) { throw "Falha de integridade SHA-256: $($member.Name). Nenhum arquivo deste pacote foi instalado." }
+                $destination = Get-PackageFilePath -Package $Package -Member $member -Target $target
+                $relative = if ([string]::IsNullOrWhiteSpace($Package.Folder)) { $member.Name } else { Join-Path $Package.Folder $member.Name }
+                $staged += [pscustomobject]@{ SourceFile=$tempMember; DestinationFile=$destination; ExpectedSha=$member.Sha256; RelativePath=$relative }
+            }
+        } else { throw 'Tipo de pacote não reconhecido.' }
+
+        # Ask once, before any writes, when existing files would be replaced.
+        $conflicts = @()
+        foreach ($item in $staged) {
+            if (Test-Path -LiteralPath $item.DestinationFile) {
+                if (-not (Test-Path -LiteralPath $item.DestinationFile -PathType Leaf)) {
+                    throw "O caminho de destino existe e não é um arquivo: $($item.DestinationFile)"
+                }
+                if (-not (Test-Sha256 -Path $item.DestinationFile -Expected $item.ExpectedSha)) { $conflicts += $item.RelativePath }
+            }
+        }
+        if ($conflicts.Count -gt 0) {
+            $preview = ($conflicts | Select-Object -First 8) -join "`r`n"
+            if ($conflicts.Count -gt 8) { $preview += "`r`n... e mais $($conflicts.Count - 8) arquivo(s)." }
+            $replace = [System.Windows.Forms.MessageBox]::Show(
+                "Estes arquivos já existem e serão substituídos após backup:`r`n$preview`r`n`r`nContinuar?",
+                'Confirmar substituição', 'YesNo', 'Warning')
+            if ($replace -ne [System.Windows.Forms.DialogResult]::Yes) { throw 'Substituição cancelada pelo usuário. Nenhum arquivo do pacote foi copiado.' }
+        }
+
+        $installed = 0
+        foreach ($item in $staged) {
+            $result = Copy-VerifiedFile -SourceFile $item.SourceFile -DestinationFile $item.DestinationFile -ExpectedSha $item.ExpectedSha -RelativePath $item.RelativePath -TargetRoot $target
+            if ($result -like 'Instalado*') { $installed++ }
+        }
+        Set-UiStatus 'Instalação concluída e arquivos verificados.' 100
+        [System.Windows.Forms.MessageBox]::Show("$($Package.Title)`r`n`r`nInstalação concluída. Arquivos novos: $installed`r`nEstado: $(Get-PackageState -Package $Package -Target $target)", 'CEBEP | URSS Store', 'OK', 'Information') | Out-Null
+        $global:IsBusy = $false; Show-Page 'runtimes'
+    } catch {
+        Set-UiStatus 'A operação foi interrompida.' 0
+        [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Falha na instalação', 'OK', 'Error') | Out-Null
+    } finally {
+        try { Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue } catch {}
+        $global:IsBusy = $false
+        $global:CancelOperation = $false
+        Set-UiStatus 'Pronto.' 0
+    }
+}
+
+function global:Show-OpenUrl {
+    param([string]$Url)
+    try { Start-Process $Url } catch { [System.Windows.Forms.MessageBox]::Show("Não foi possível abrir o link.`r`n$($_.Exception.Message)", 'CEBEP', 'OK', 'Error') | Out-Null }
+}
+
+function global:Get-CleanupTargets {
+    return @(
+        @{ Id='crash'; Title='Application Crash Dumps'; Path=(Join-Path $env:LOCALAPPDATA 'CrashDumps'); Desc='Despejos de memória criados quando aplicativos falham. Apagá-los remove material útil para diagnóstico.'; Warning='Relatórios de falha serão removidos. Se você está investigando travamentos, mantenha esses arquivos.' },
+        @{ Id='wer'; Title='Windows Error Reports'; Path=(Join-Path $env:ProgramData 'Microsoft\Windows\WER\ReportArchive'); Desc='Relatórios antigos de erros do Windows armazenados localmente.'; Warning='Os relatórios de erro serão excluídos. O Windows poderá gerar novos relatórios no futuro.' },
+        @{ Id='temp'; Title='Arquivos TEMP'; Path=$env:TEMP; Desc='Arquivos temporários do usuário. Arquivos em uso ou protegidos serão ignorados.'; Warning='Arquivos temporários serão removidos. Arquivos abertos serão ignorados e não haverá reinicialização forçada de aplicativos.' },
+        @{ Id='nvidia'; Title='NVIDIA Shader Cache (DXCache)'; Path=(Join-Path $env:LOCALAPPDATA 'NVIDIA\DXCache'); Desc='Cache DirectX de shaders da NVIDIA. Pode ser recriado automaticamente pelos jogos.'; Warning='O cache será recriado ao jogar novamente. A primeira inicialização de alguns jogos pode apresentar stutter enquanto os shaders são recompilados.' }
+    )
+}
+
+function global:Get-FolderSizeSafe {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return [int64]0 }
+    [int64]$sum = 0
+    try {
+        foreach ($item in Get-ChildItem -LiteralPath $Path -Force -ErrorAction SilentlyContinue) {
+            try {
+                if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                if ($item.PSIsContainer) { $sum += Get-FolderSizeSafe -Path $item.FullName }
+                else { $sum += [int64]$item.Length }
+            } catch {}
+        }
+    } catch {}
+    return $sum
+}
+
+function global:Clear-FolderContentsSafe {
+    param([string]$Path, [ref]$DeletedFiles, [ref]$DeletedBytes, [ref]$Skipped)
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return }
+    try {
+        $rootItem = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if (($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { $Skipped.Value++; return }
+    } catch { $Skipped.Value++; return }
+    foreach ($item in Get-ChildItem -LiteralPath $Path -Force -ErrorAction SilentlyContinue) {
+        try {
+            if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { $Skipped.Value++; continue }
+            if ($item.PSIsContainer) {
+                Clear-FolderContentsSafe -Path $item.FullName -DeletedFiles $DeletedFiles -DeletedBytes $DeletedBytes -Skipped $Skipped
+                try { Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop } catch { $Skipped.Value++ }
+            } else {
+                $length = [int64]$item.Length
+                Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop
+                $DeletedFiles.Value++; $DeletedBytes.Value += $length
+            }
+        } catch { $Skipped.Value++ }
+    }
+}
+
+function global:Format-Bytes {
+    param([int64]$Bytes)
+    if ($Bytes -ge 1GB) { return ('{0:N2} GB' -f ($Bytes / 1GB)) }
+    if ($Bytes -ge 1MB) { return ('{0:N1} MB' -f ($Bytes / 1MB)) }
+    if ($Bytes -ge 1KB) { return ('{0:N1} KB' -f ($Bytes / 1KB)) }
+    return "$Bytes bytes"
+}
+
+function global:Get-GpuClass {
+    param([string]$Name, [string]$PnpId)
+    $text = (($Name + ' ' + $PnpId).Trim())
+    if ($text -match '(?i)NVIDIA|GeForce|Quadro|Tesla|Intel\s*\(?R?\)?\s*Arc|Radeon\s+RX|Radeon\s+PRO') {
+        return 'DEDICADA'
+    }
+    if ($text -match '(?i)Intel.*(UHD|Iris)|Radeon.*(Graphics|Vega)|\b(780M|760M|740M|680M|660M)\b') {
+        return 'INTEGRADA'
+    }
+    if ($PnpId -match '(?i)VEN_10DE') { return 'DEDICADA' }
+    if ($PnpId -match '(?i)VEN_8086') { return 'INTEGRADA' }
+    if ($PnpId -match '(?i)VEN_1002') { return 'AMD / NÃO CLASSIFICADA' }
+    return 'ADAPTADOR GRÁFICO'
+}
+
+function global:Get-GpuVendor {
+    param([string]$Name, [string]$PnpId)
+    if ($PnpId -match '(?i)VEN_10DE' -or $Name -match '(?i)NVIDIA|GeForce|Quadro') { return 'NVIDIA' }
+    if ($PnpId -match '(?i)VEN_1002' -or $Name -match '(?i)AMD|Radeon') { return 'AMD' }
+    if ($PnpId -match '(?i)VEN_8086' -or $Name -match '(?i)Intel') { return 'INTEL' }
+    return 'FABRICANTE NÃO IDENTIFICADO'
+}
+
+function global:Get-GpuInventory {
+    # Combina Win32_VideoController (driver, memória e processador de vídeo)
+    # com Plug-and-Play (adaptadores físicos presentes, mesmo que não sejam o primário).
+    $devices = @{}
+    $addDevice = {
+        param([string]$Name, [string]$PnpId, [string]$DriverVersion, [string]$DeviceStatus, [int64]$MemoryBytes)
+        if ([string]::IsNullOrWhiteSpace($Name)) { return }
+        if ($Name -match '(?i)^Microsoft Basic Render Driver$|^Microsoft Remote Display Adapter$') { return }
+        $key = if (-not [string]::IsNullOrWhiteSpace($PnpId)) { $PnpId.ToUpperInvariant() } else { $Name.ToUpperInvariant() }
+        if (-not $devices.ContainsKey($key)) {
+            $devices[$key] = [pscustomobject]@{
+                Name = $Name.Trim()
+                PnpId = $PnpId
+                DriverVersion = $DriverVersion
+                DeviceStatus = $DeviceStatus
+                MemoryBytes = $MemoryBytes
+            }
+        } else {
+            $entry = $devices[$key]
+            if ([string]::IsNullOrWhiteSpace($entry.DriverVersion) -and -not [string]::IsNullOrWhiteSpace($DriverVersion)) { $entry.DriverVersion = $DriverVersion }
+            if ([string]::IsNullOrWhiteSpace($entry.DeviceStatus) -and -not [string]::IsNullOrWhiteSpace($DeviceStatus)) { $entry.DeviceStatus = $DeviceStatus }
+            if ($entry.MemoryBytes -le 0 -and $MemoryBytes -gt 0) { $entry.MemoryBytes = $MemoryBytes }
+        }
+    }
+
+    try {
+        $controllers = @(Get-CimInstance -ClassName Win32_VideoController -ErrorAction Stop)
+        foreach ($controller in $controllers) {
+            $code = $null
+            try { $code = [int]$controller.ConfigManagerErrorCode } catch {}
+            # List only functioning adapters: non-zero ConfigManager codes indicate a device problem.
+            if ($null -ne $code -and $code -ne 0) { continue }
+            $status = [string]$controller.Status
+            if ($status -match '(?i)^(Error|Degraded|Pred Fail)$') { continue }
+            $status = 'Disponível'
+            $memory = [int64]0
+            try {
+                $reported = [int64]$controller.AdapterRAM
+                # AdapterRAM is a 32-bit WMI field and can overflow on GPUs with 4 GB+.
+                if ($reported -gt 0 -and $reported -lt 3800000000) { $memory = $reported }
+            } catch {}
+            & $addDevice ([string]$controller.Name) ([string]$controller.PNPDeviceID) ([string]$controller.DriverVersion) $status $memory
+        }
+    } catch {}
+
+    $pnpFound = $false
+    try {
+        $pnpDevices = @(Get-PnpDevice -Class Display -PresentOnly -ErrorAction Stop)
+        $pnpFound = $true
+        foreach ($device in $pnpDevices) {
+            if ([string]$device.Status -match '(?i)^(Error|Degraded|Disabled)$') { continue }
+            $status = if ([string]$device.Status -eq 'OK') { 'Disponível' } else { 'Presente no sistema' }
+            & $addDevice ([string]$device.FriendlyName) ([string]$device.InstanceId) '' $status 0
+        }
+    } catch {}
+
+    if (-not $pnpFound) {
+        try {
+            $pnpDevices = @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "PNPClass='Display'" -ErrorAction Stop)
+            foreach ($device in $pnpDevices) {
+                if ($null -ne $device.ConfigManagerErrorCode -and [int]$device.ConfigManagerErrorCode -ne 0) { continue }
+                $status = 'Disponível'
+                & $addDevice ([string]$device.Name) ([string]$device.PNPDeviceID) '' $status 0
+            }
+        } catch {}
+    }
+
+    $result = @()
+    foreach ($device in $devices.Values) {
+        $kind = Get-GpuClass -Name $device.Name -PnpId $device.PnpId
+        $result += [pscustomobject]@{
+            Name = $device.Name
+            PnpId = $device.PnpId
+            Vendor = Get-GpuVendor -Name $device.Name -PnpId $device.PnpId
+            Kind = $kind
+            DriverVersion = $device.DriverVersion
+            DeviceStatus = $device.DeviceStatus
+            MemoryText = if ($device.MemoryBytes -gt 0) { Format-Bytes -Bytes $device.MemoryBytes } else { '' }
+        }
+    }
+    return @($result | Sort-Object @{Expression={ if ($_.Kind -eq 'DEDICADA') { 0 } elseif ($_.Kind -eq 'INTEGRADA') { 1 } else { 2 } }}, Name)
+}
+
+function global:Start-ElevatedTool {
+    param([string]$Exe, [string]$Arguments, [string]$Description)
+    if ($global:IsBusy) { return }
+    $confirm = [System.Windows.Forms.MessageBox]::Show("Ferramenta: $Description`r`nComando: $Exe $Arguments`r`n`r`nO Windows poderá solicitar confirmação do UAC. Deseja abrir?", 'Ferramenta administrativa', 'YesNo', 'Warning')
+    if ($confirm -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+    try { Start-Process -FilePath $Exe -ArgumentList $Arguments -Verb RunAs }
+    catch { [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Não foi possível iniciar', 'OK', 'Error') | Out-Null }
+}
+
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Microsoft.VisualBasic
+# 15: temas (troca os tons base)
+$global:Themes = @('Vermelho', 'Preto', 'Clássico', 'Neon Sunset')
+$global:ThemeFile = Join-Path $global:AppData 'tema.txt'
+$global:Map = @{}
+$saved = Get-Content -LiteralPath $global:ThemeFile -ErrorAction SilentlyContinue
+if ($saved -eq 'Preto') { $global:Map = @{ '14080B'='000000'; '1D0B0F'='0A0A0A'; '261014'='141414'; '3A151C'='222222'; '3A171D'='262626'; '4A2229'='333333'; 'B3132B'='8A6D24' } }
+if ($saved -eq 'Clássico') { $global:Map = @{ '14080B'='2A0507'; '1D0B0F'='4A0A0E'; '261014'='4F0D12'; '3A151C'='6B1218'; '3A171D'='6B1218'; '4A2229'='7A2228'; 'B3132B'='CC0000' } }
+if ($saved -eq 'Neon Sunset') { $global:Map = @{ '14080B'='120A2A'; '1D0B0F'='1C0F3D'; '261014'='27134F'; '3A151C'='3D1C6B'; '3A171D'='3D1C6B'; '4A2229'='4B2A7A'; 'B3132B'='E0247E'; 'E2B45C'='FFB357'; 'C9B8AE'='B9E9F2' } }
+function global:Col([string]$hex) { $rgb = $hex.Substring($hex.Length - 6); if ($global:Map[$rgb]) { $hex.Substring(0, $hex.Length - 6) + $global:Map[$rgb] } else { $hex } }
+$global:Motion = [Windows.SystemParameters]::ClientAreaAnimation
+
+$raw = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="CEBEP | URSS Store" Width="1240" Height="780" MinWidth="980" MinHeight="620" WindowStartupLocation="CenterScreen" Background="#14080B" FontFamily="Bahnschrift, Segoe UI" Foreground="#F5EFE6">
+ <Window.Resources>
+  <Style TargetType="Button">
+   <Setter Property="Foreground" Value="#F5EFE6"/><Setter Property="Background" Value="#3A171D"/><Setter Property="FontSize" Value="14"/><Setter Property="Padding" Value="16,9"/><Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+     <Border x:Name="b" Background="{TemplateBinding Background}" CornerRadius="3" Padding="{TemplateBinding Padding}" BorderThickness="2" BorderBrush="Transparent">
+      <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/></Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#E2B45C"/></Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#F5EFE6"/></Trigger>
+     </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+  </Style>
+ </Window.Resources>
+ <Grid>
+  <Canvas x:Name="Sky" IsHitTestVisible="False" ClipToBounds="True"/>
+  <DockPanel>
+   <Border DockPanel.Dock="Left" Width="196" Background="#E61D0B0F" BorderBrush="#B3132B" BorderThickness="0,0,3,0" Padding="12,16">
+    <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel><TextBlock Text="★ CEBEP" FontSize="28" FontWeight="Bold" Foreground="#E2B45C" Margin="4,0,0,12"/>
+     <TextBlock Text="Buscar" Foreground="#C9B8AE" Margin="0,0,0,4"/><TextBox x:Name="Search" Padding="6" Margin="0,0,0,12"/>
+     <StackPanel x:Name="Nav"/></StackPanel></ScrollViewer></Border>
+   <StackPanel DockPanel.Dock="Bottom" Margin="24,8"><TextBlock x:Name="Status" Text="Pronto." Foreground="#C9B8AE"/>
+    <ProgressBar x:Name="Bar" Height="4" Margin="0,6,0,0" Foreground="#E2B45C" Background="#3A171D" BorderThickness="0"/></StackPanel>
+   <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="Body" Margin="24,20,8,8"/></ScrollViewer>
+  </DockPanel>
+ </Grid>
+</Window>
+'@
+foreach ($k in $global:Map.Keys) { $raw = $raw.Replace($k, $global:Map[$k]) }
+[xml]$xaml = $raw
+$global:Win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
+$global:Body = $Win.FindName('Body'); $global:Nav = $Win.FindName('Nav')
+$global:StatusLabel = $Win.FindName('Status'); $global:ProgressBar = $Win.FindName('Bar')
+
+function global:Set-UiStatus {
+    param([string]$Text, [int]$Percent = -1)
+    $global:StatusLabel.Text = $Text
+    if ($Percent -ge 0) { $global:ProgressBar.Value = [Math]::Min(100, $Percent) }
+    $global:Win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Background)
+}
+
+function global:Start-Anim {
+    param($Target, $Property, [double]$From, [double]$To, [double]$Seconds, [switch]$Loop, [double]$Delay = 0)
+    if (-not $global:Motion) { return }
+    $a = New-Object Windows.Media.Animation.DoubleAnimation($From, $To, [Windows.Duration][TimeSpan]::FromSeconds($Seconds))
+    $a.BeginTime = [TimeSpan]::FromSeconds($Delay)
+    if ($Loop) { $a.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever }
+    else { $e = New-Object Windows.Media.Animation.CubicEase; $a.EasingFunction = $e }
+    $Target.BeginAnimation($Property, $a)
+}
+
+function global:New-Text {
+    param($Parent, [string]$Text, [int]$Size = 14, [string]$Color = (Col '#F5EFE6'), [string]$Margin = '0,0,0,6')
+    $t = New-Object Windows.Controls.TextBlock
+    $t.Text = $Text; $t.FontSize = $Size; $t.Foreground = $Color; $t.Margin = $Margin; $t.TextWrapping = 'Wrap'
+    [void]$Parent.Children.Add($t); return $t
+}
+
+function global:New-Btn {
+    param($Parent, [string]$Text, [scriptblock]$Action, [string]$Color = (Col '#3A171D'))
+    $b = New-Object Windows.Controls.Button
+    $b.Content = $Text; $b.Background = $Color; $b.Margin = '0,8,8,0'; $b.Add_Click($Action)
+    [void]$Parent.Children.Add($b); return $b
+}
+
+# Cartão: entra em cascata e sobe quando o mouse passa por cima
+function global:New-Tile {
+    param($Parent, [string]$Title, [string]$Tag, [string]$Desc, [object[]]$Buttons, [int]$Width = 370)
+    $card = New-Object Windows.Controls.Border
+    $card.Width = $Width; $card.Margin = '0,0,16,16'; $card.Padding = '18'; $card.CornerRadius = '3,22,3,3'
+    $card.Background = (Col '#F0261014'); $card.BorderBrush = (Col '#B3132B'); $card.BorderThickness = '4,0,0,0'
+    $move = New-Object Windows.Media.TranslateTransform; $card.RenderTransform = $move
+    $stack = New-Object Windows.Controls.StackPanel; $card.Child = $stack
+    [void](New-Text $stack $Title 20)
+    if ($Tag) { [void](New-Text $stack $Tag 13 (Col '#E2B45C')) }
+    if ($Desc) { [void](New-Text $stack $Desc 13 (Col '#C9B8AE')) }
+    $row = New-Object Windows.Controls.WrapPanel; [void]$stack.Children.Add($row)
+    foreach ($item in $Buttons) { if ($item) { [void](New-Btn $row $item.T $item.A) } }
+    $card.Add_MouseEnter({ $card.Background = (Col '#FF3A151C'); Start-Anim $move ([Windows.Media.TranslateTransform]::YProperty) 0 -6 0.18 }.GetNewClosure())
+    $card.Add_MouseLeave({ $card.Background = (Col '#F0261014'); Start-Anim $move ([Windows.Media.TranslateTransform]::YProperty) -6 0 0.25 }.GetNewClosure())
+    [void]$Parent.Children.Add($card)
+    Start-Anim $card ([Windows.UIElement]::OpacityProperty) 0 1 0.35
+    Start-Anim $move ([Windows.Media.TranslateTransform]::YProperty) 28 0 0.45
+    return $stack
+}
+
+function global:New-Wrap { $w = New-Object Windows.Controls.WrapPanel; [void]$global:Body.Children.Add($w); return $w }
+
+# Medidor circular; o relógio de animação aproxima o valor atual do alvo
+function global:New-Gauge {
+    param($Parent, [string]$Name)
+    $box = New-Object Windows.Controls.StackPanel; $box.Margin = '0,0,34,0'
+    $grid = New-Object Windows.Controls.Grid; $grid.Width = 124; $grid.Height = 124
+    foreach ($color in (Col '#4A2229'), (Col '#E2B45C')) {
+        $ring = New-Object Windows.Shapes.Ellipse
+        $ring.Stroke = $color; $ring.StrokeThickness = 10
+        $ring.RenderTransformOrigin = '0.5,0.5'; $ring.RenderTransform = New-Object Windows.Media.RotateTransform(-90)
+        [void]$grid.Children.Add($ring)
+    }
+    $value = New-Object Windows.Controls.TextBlock; $value.FontSize = 26; $value.HorizontalAlignment = 'Center'; $value.VerticalAlignment = 'Center'
+    [void]$grid.Children.Add($value); [void]$box.Children.Add($grid)
+    $label = New-Text $box $Name 14 (Col '#F5EFE6') '0,8,0,0'; $label.HorizontalAlignment = 'Center'
+    [void]$Parent.Children.Add($box)
+    return @{ Ring = $ring; Text = $value; Now = 0.0; Goal = 0.0 }
+}
+
+function global:Update-Goals {
+    if (-not $global:Gauges) { return }
+    try { $global:Gauges[0].Goal = [double]$global:Cpu.NextValue() } catch {}
+    try { $m = New-Object Microsoft.VisualBasic.Devices.ComputerInfo; $global:Gauges[1].Goal = 100 - 100 * $m.AvailablePhysicalMemory / $m.TotalPhysicalMemory } catch {}
+    try { $d = New-Object IO.DriveInfo($env:SystemDrive); $global:Gauges[2].Goal = 100 - 100 * $d.AvailableFreeSpace / $d.TotalSize } catch {}
+}
+
+function global:Show-HomeView {
+    $hero = New-Object Windows.Controls.Border
+    $hero.Background = (Col '#F0B3132B'); $hero.CornerRadius = '3,48,3,3'; $hero.Padding = '28'; $hero.Margin = '0,0,16,16'; $hero.ClipToBounds = $true
+    $dock = New-Object Windows.Controls.DockPanel; $hero.Child = $dock
+    $star = New-Object Windows.Controls.TextBlock
+    $star.Text = [string][char]0x2605; $star.FontSize = 150; $star.Foreground = (Col '#E2B45C'); $star.RenderTransformOrigin = '0.5,0.54'
+    $spin = New-Object Windows.Media.RotateTransform; $star.RenderTransform = $spin
+    [Windows.Controls.DockPanel]::SetDock($star, 'Right'); [void]$dock.Children.Add($star)
+    Start-Anim $spin ([Windows.Media.RotateTransform]::AngleProperty) 0 360 24 -Loop
+    $words = New-Object Windows.Controls.StackPanel; $words.VerticalAlignment = 'Center'; [void]$dock.Children.Add($words)
+    [void](New-Text $words 'CEBEP URSS STORE' 46)
+    [void](New-Text $words 'O que você quer fazer agora?' 20)
+    $row = New-Object Windows.Controls.WrapPanel; [void]$words.Children.Add($row)
+    [void](New-Btn $row 'Instalar runtimes' { Show-Page 'runtimes' } (Col '#14080B'))
+    [void](New-Btn $row 'Limpar o PC' { Show-Page 'cleanup' } (Col '#14080B'))
+    [void](New-Btn $row 'Otimizar o Windows' { Show-Page 'optimize' } (Col '#14080B'))
+    [void]$global:Body.Children.Add($hero)
+
+    $live = New-Wrap; $live.Margin = '8,8,0,20'
+    $global:Gauges = @((New-Gauge $live 'Processador em uso'), (New-Gauge $live 'Memória em uso'), (New-Gauge $live 'Disco do sistema'))
+    Update-Goals
+
+    [void](New-Text $global:Body 'Discos do PC' 22 (Col '#F5EFE6') '0,0,0,10')
+    $disks = New-Wrap
+    foreach ($drive in [IO.DriveInfo]::GetDrives()) {
+        $root = $drive.Name; $letter = $root.TrimEnd('\')
+        $kind = switch ([string]$drive.DriveType) { 'Fixed' {'Disco local'} 'Removable' {'Removível'} 'Network' {'Rede'} 'CDRom' {'CD ou DVD'} default {'Unidade'} }
+        $format = ''; try { $format = $drive.DriveFormat } catch {}
+        $title = "Disco $letter"; $info = 'Sem mídia ou indisponível'; $used = $null
+        try {
+            if ($drive.IsReady -and $drive.TotalSize -gt 0) {
+                if ($drive.VolumeLabel) { $title = "Disco $letter  $($drive.VolumeLabel)" }
+                $info = "$(Format-Bytes $drive.AvailableFreeSpace) livres de $(Format-Bytes $drive.TotalSize)"
+                $used = 100 - 100 * $drive.AvailableFreeSpace / $drive.TotalSize
+            }
+        } catch {}
+        $stack = New-Tile $disks $title "$kind  $format" $info
+        if ($null -ne $used) {
+            $meter = New-Object Windows.Controls.ProgressBar
+            $meter.Height = 8; $meter.Margin = '0,4,0,4'; $meter.BorderThickness = '0'; $meter.Background = (Col '#4A2229')
+            $meter.Foreground = if ($used -ge 90) { (Col '#FF4D5E') } else { (Col '#E2B45C') }
+            [void]$stack.Children.Add($meter)
+            Start-Anim $meter ([Windows.Controls.Primitives.RangeBase]::ValueProperty) 0 $used 0.9
+            $meter.Value = $used
+            [void](New-Btn $stack 'Abrir disco' { Start-Process explorer.exe $root }.GetNewClosure())
+        }
+    }
+
+    [void](New-Text $global:Body 'Placas de vídeo' 22 (Col '#F5EFE6') '0,6,0,10')
+    if ($null -eq $global:Gpus) { Set-UiStatus 'Procurando placas de vídeo...'; $global:Gpus = @(Get-GpuInventory); Set-UiStatus 'Pronto.' }
+    $wrap = New-Wrap
+    foreach ($g in $global:Gpus) { [void](New-Tile $wrap $g.Name "$($g.Kind)  |  $($g.Vendor)" "$($g.DeviceStatus)  $($g.DriverVersion)") }
+    if ($global:Gpus.Count -eq 0) { [void](New-Tile $wrap 'Nenhuma GPU detectada' '' 'Confira o driver no Gerenciador de Dispositivos.') }
+}
+
+function global:Show-RuntimesView {
+    [void](New-Text $global:Body '1. Escolha a pasta do jogo.  2. Instale só o que ele pedir.' 18 (Col '#F5EFE6') '0,0,0,8')
+    $global:CurrentTargetBox = New-Object Windows.Controls.TextBox
+    $global:CurrentTargetBox.Text = $global:TargetPath; $global:CurrentTargetBox.Padding = '8'; $global:CurrentTargetBox.Margin = '0,0,16,0'
+    $global:CurrentTargetBox.Add_TextChanged({ $global:TargetPath = $global:CurrentTargetBox.Text })
+    [void]$global:Body.Children.Add($global:CurrentTargetBox)
+    $bar = New-Wrap; $bar.Margin = '0,0,0,16'
+    [void](New-Btn $bar 'Escolher pasta' {
+        $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+        if ($dlg.ShowDialog() -eq 'OK') { $global:TargetPath = $dlg.SelectedPath; Show-Page 'runtimes' }
+    } (Col '#B3132B'))
+    [void](New-Btn $bar 'Verificar instalados' { Show-Page 'runtimes' })
+    [void](New-Btn $bar 'Abrir backups' {
+        $path = Join-Path $global:TargetPath '.cebep-backups'
+        if ($global:TargetPath -and (Test-Path -LiteralPath $path)) { Start-Process explorer.exe ('"' + $path + '"') }
+        else { Set-UiStatus 'Ainda não há backups nesta pasta.' }
+    })
+    $wrap = New-Wrap
+    foreach ($pkg in $global:Packages) {
+        $state = Get-PackageState -Package $pkg -Target $global:TargetPath
+        $act = { Install-Package -Package $pkg }.GetNewClosure()
+        [void](New-Tile $wrap $pkg.Title "$($pkg.Tag)  |  $state" $pkg.Detail @(@{T='Instalar ou reparar'; A=$act}))
+    }
+}
+
+function global:Show-WindowsView {
+    $wrap = New-Wrap
+    $items = @(
+        @('Visual C++ x64', 'Para programas de 64 bits.', 'https://aka.ms/vc14/vc_redist.x64.exe'),
+        @('Visual C++ x86', 'Para programas de 32 bits.', 'https://aka.ms/vc14/vc_redist.x86.exe'),
+        @('.NET Desktop Runtime 10', 'Para aplicativos .NET 10.', 'https://dotnet.microsoft.com/pt-br/download/dotnet/10.0'),
+        @('WebView2', 'Componente web usado por vários apps.', 'https://developer.microsoft.com/pt-br/microsoft-edge/webview2/'),
+        @('DirectX (June 2010)', 'Bibliotecas para jogos antigos.', 'https://www.microsoft.com/en-us/download/details.aspx?id=35'))
+    foreach ($i in $items) {
+        $url = $i[2]
+        [void](New-Tile $wrap $i[0] 'Link oficial' $i[1] @(@{T='Baixar'; A={ Show-OpenUrl $url }.GetNewClosure()}))
+    }
+}
+
+function global:Show-CleanupView {
+    $wrap = New-Wrap
+    foreach ($item in Get-CleanupTargets) {
+        $path = $item.Path; $warn = $item.Warning
+        $stack = New-Tile $wrap $item.Title $path $item.Desc
+        $size = New-Text $stack 'Tamanho ainda não analisado' 22 (Col '#E2B45C') '0,8,0,0'
+        [void](New-Btn $stack 'Analisar' { $size.Text = Format-Bytes (Get-FolderSizeSafe -Path $path) }.GetNewClosure())
+        [void](New-Btn $stack 'Limpar' {
+            if ([Windows.MessageBox]::Show("$path`r`n`r`n$warn`r`n`r`nApagar o conteúdo?", 'Confirmar limpeza', 'YesNo', 'Warning') -ne 'Yes') { return }
+            [int64]$files = 0; [int64]$bytes = 0; [int64]$skipped = 0
+            Clear-FolderContentsSafe -Path $path -DeletedFiles ([ref]$files) -DeletedBytes ([ref]$bytes) -Skipped ([ref]$skipped)
+            $size.Text = "Liberado: $(Format-Bytes $bytes)"
+            Set-UiStatus "Removidos: $files. Ignorados ou em uso: $skipped."
+        }.GetNewClosure() (Col '#B3132B'))
+    }
+}
+
+function global:Show-OptimizeView {
+    $wrap = New-Wrap
+    $pages = @(@('Armazenamento','ms-settings:storagesense'), @('Apps de inicialização','ms-settings:startupapps'), @('Modo de Jogo','ms-settings:gaming-gamemode'),
+        @('Gráficos','ms-settings:display-advancedgraphics'), @('Windows Update','ms-settings:windowsupdate'), @('Energia','ms-settings:powersleep'))
+    foreach ($i in $pages) {
+        $uri = $i[1]
+        [void](New-Tile $wrap $i[0] 'Configurações do Windows' '' @(@{T='Abrir'; A={ Start-Process $uri }.GetNewClosure()}))
+    }
+    [void](New-Tile $wrap 'Reparar o Windows' 'Administrador' 'SFC verifica arquivos; DISM repara a imagem.' @(
+        @{T='SFC'; A={ Start-ElevatedTool -Exe 'cmd.exe' -Arguments '/k sfc /scannow' -Description 'Verificação SFC' }},
+        @{T='DISM'; A={ Start-ElevatedTool -Exe 'cmd.exe' -Arguments '/k DISM /Online /Cleanup-Image /RestoreHealth' -Description 'Reparo DISM' }}))
+    [void](New-Tile $wrap 'Otimizar unidades' 'Administrador' 'TRIM em SSD e desfragmentação quando aplicável.' @(@{T='Otimizar'; A={ Start-ElevatedTool -Exe 'defrag.exe' -Arguments '/C /O /U /V' -Description 'Otimização de unidades' }}))
+    [void](New-Tile $wrap 'Plano de energia' 'Reversível' 'Alto desempenho aumenta consumo e calor.' @(
+        @{T='Alto desempenho'; A={ powercfg.exe /setactive SCHEME_MIN; if ($LASTEXITCODE) { Set-UiStatus 'Plano indisponível neste PC.' } else { Set-UiStatus 'Alto desempenho ativado.' } }},
+        @{T='Equilibrado'; A={ powercfg.exe /setactive SCHEME_BALANCED; if ($LASTEXITCODE) { Set-UiStatus 'Não foi possível restaurar.' } else { Set-UiStatus 'Plano equilibrado ativado.' } }}))
+}
+
+function global:Show-Page {
+    param([string]$Page)
+    if ($global:IsBusy) { return }
+    $global:Body.Children.Clear(); $global:Gauges = $null
+    foreach ($b in $global:Nav.Children) { $b.Background = if ($b.Tag -eq $Page) { (Col '#B3132B') } else { (Col '#00000000') } }
+    switch ($Page) {
+        'home' { Show-HomeView }
+        'runtimes' { Show-RuntimesView }
+        'windows' { Show-WindowsView }
+        'cleanup' { Show-CleanupView }
+        'optimize' { Show-OptimizeView }
+    }
+}
+
+foreach ($n in @(@('home','Início',0xE80F), @('runtimes','Runtimes',0xE896), @('windows','Essenciais',0xE71D), @('cleanup','Limpeza',0xE74D), @('optimize','Otimização',0xE713), @('monitor','Monitor',0xE9D9), @('games','Jogos',0xE7FC), @('tools','Ferramentas',0xE90F))) {
+    $key = $n[0]
+    $row = New-Object Windows.Controls.StackPanel; $row.Orientation = 'Horizontal'
+    $icon = New-Text $row ([string][char]$n[2]) 18 (Col '#E2B45C') '0,0,12,0'; $icon.FontFamily = 'Segoe MDL2 Assets'
+    [void](New-Text $row $n[1] 15 (Col '#F5EFE6') '0')
+    $turn = New-Object Windows.Media.RotateTransform; $icon.RenderTransform = $turn; $icon.RenderTransformOrigin = '0.5,0.5'
+    $b = New-Btn $global:Nav ' ' { Show-Page $key }.GetNewClosure()
+    $b.Content = $row; $b.Tag = $key; $b.Margin = '0,0,0,6'; $b.HorizontalContentAlignment = 'Left'
+    $b.Add_MouseEnter({ Start-Anim $turn ([Windows.Media.RotateTransform]::AngleProperty) 0 360 0.6 }.GetNewClosure())
+}
+
+New-Item -ItemType Directory $global:AppData -Force | Out-Null
+$global:LogFile = Join-Path $global:AppData 'historico.log'
+$global:Hist = @{ cpu = @(); mem = @() }; $global:Net = $null; $global:Mon = $null
+
+# 20: histórico
+$global:BaseStatus = ${function:Set-UiStatus}
+function global:Set-UiStatus {
+    param([string]$Text, [int]$Percent = -1)
+    if ($Text -match '^(Removidos|Instalação concluída|Restaurados|Alto desempenho|Plano equilibrado|Ponto|Lixeira)') {
+        Add-Content -LiteralPath $global:LogFile -Encoding UTF8 -Value "$(Get-Date -Format 'dd/MM/yyyy HH:mm')  $Text $global:LogNote"
+        $global:LogNote = ''
+    }
+    & $global:BaseStatus $Text $Percent
+}
+$global:BaseInstall = ${function:Install-Package}
+function global:Install-Package { param($Package) $global:LogNote = $Package.Title; & $global:BaseInstall $Package }
+
+# 19: ponto de restauração opcional
+$global:BaseElevated = ${function:Start-ElevatedTool}
+function global:Start-ElevatedTool {
+    param($Exe, $Arguments, $Description)
+    if ($Exe -eq 'cmd.exe' -and [Windows.MessageBox]::Show('Criar um ponto de restauração antes? (opcional)', 'CEBEP', 'YesNo') -eq 'Yes') { New-RestorePoint }
+    & $global:BaseElevated $Exe $Arguments $Description
+}
+function global:New-RestorePoint {
+    try {
+        $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList "-NoProfile -Command `"try { Checkpoint-Computer -Description 'CEBEP' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop -WarningAction Stop } catch { `$_; pause; exit 1 }`""
+        if ($p.ExitCode -eq 0) { Set-UiStatus 'Ponto de restauração criado.' } else { Set-UiStatus 'O ponto de restauração não foi criado.' }
+    } catch { Set-UiStatus 'Criação do ponto cancelada.' }
+}
+
+# 3 e 4: caches de navegadores, lixeira e análise total
+$global:BaseTargets = ${function:Get-CleanupTargets}
+function global:Get-CleanupTargets {
+    @(& $global:BaseTargets)
+    foreach ($b in @(@('Cache do Chrome', 'Google\Chrome'), @('Cache do Edge', 'Microsoft\Edge'))) {
+        @{ Title = $b[0]; Path = (Join-Path $env:LOCALAPPDATA "$($b[1])\User Data\Default\Cache"); Desc = 'Cache do perfil principal. Feche o navegador antes.'; Warning = 'Os sites serão baixados novamente quando visitados.' }
+    }
+}
+function global:Get-RecycleSize { $sum = 0; foreach ($i in (New-Object -ComObject Shell.Application).NameSpace(10).Items()) { $sum += $i.Size }; [int64]$sum }
+$global:BaseClean = ${function:Show-CleanupView}
+function global:Show-CleanupView {
+    $top = New-Wrap
+    $stack = New-Tile $top 'Analisar tudo' 'Total que pode ser liberado' '' @() 760
+    $total = New-Text $stack 'Ainda não analisado' 30 (Col '#E2B45C')
+    [void](New-Btn $stack 'Analisar tudo' {
+        [int64]$sum = Get-RecycleSize
+        foreach ($t in Get-CleanupTargets) { Set-UiStatus "Analisando $($t.Title)..."; $sum += Get-FolderSizeSafe -Path $t.Path }
+        Start-Count $total $sum; Set-UiStatus 'Análise concluída.'
+    }.GetNewClosure() (Col '#B3132B'))
+    [void](New-Btn $stack 'Esvaziar Lixeira' {
+        if ([Windows.MessageBox]::Show('Apagar definitivamente os itens da Lixeira?', 'CEBEP', 'YesNo', 'Warning') -eq 'Yes') {
+            try { Clear-RecycleBin -Force -ErrorAction Stop; Set-UiStatus 'Lixeira esvaziada.' } catch { Set-UiStatus $_.Exception.Message }
+        }
+    })
+    & $global:BaseClean
+}
+
+# 5 a 10: monitor
+function global:Update-Goals {
+    $cpu = 0; $mem = 0
+    try { $cpu = [double]$global:Cpu.NextValue() } catch {}
+    try { $m = New-Object Microsoft.VisualBasic.Devices.ComputerInfo; $mem = 100 - 100 * $m.AvailablePhysicalMemory / $m.TotalPhysicalMemory } catch {}
+    $global:Hist.cpu = @($global:Hist.cpu + $cpu | Select-Object -Last 100)
+    $global:Hist.mem = @($global:Hist.mem + $mem | Select-Object -Last 100)
+    if ($global:Gauges) {
+        $global:Gauges[0].Goal = $cpu; $global:Gauges[1].Goal = $mem
+        try { $d = New-Object IO.DriveInfo($env:SystemDrive); $global:Gauges[2].Goal = 100 - 100 * $d.AvailableFreeSpace / $d.TotalSize } catch {}
+    }
+    [int64]$down = 0; [int64]$up = 0
+    try { foreach ($n in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        if ($n.OperationalStatus -eq 'Up' -and $n.NetworkInterfaceType -ne 'Loopback') { $s = $n.GetIPv4Statistics(); $down += $s.BytesReceived; $up += $s.BytesSent }
+    } } catch {}
+    $now = Get-Date
+    if ($global:Mon) {
+        foreach ($k in 'cpu', 'mem') {
+            $points = New-Object Windows.Media.PointCollection; $x = 0
+            foreach ($v in $global:Hist[$k]) { $points.Add((New-Object Windows.Point(($x * 7.5), (100 - $v)))); $x++ }
+            $global:Mon[$k].Points = $points
+        }
+        if ($global:Net) {
+            $sec = [Math]::Max(0.1, ($now - $global:Net.At).TotalSeconds)
+            $global:Mon.net.Text = "Recebendo $(Format-Bytes ([Math]::Max(0, ($down - $global:Net.Down) / $sec)))/s   Enviando $(Format-Bytes ([Math]::Max(0, ($up - $global:Net.Up) / $sec)))/s"
+        }
+        try { $global:Mon.gpu.Text = (@(& nvidia-smi.exe --query-gpu=name,temperature.gpu,utilization.gpu --format=csv,noheader) | ForEach-Object { $f = $_ -split ', '; "$($f[0]): $($f[1]) °C, uso $($f[2])" }) -join "`n" }
+        catch { $global:Mon.gpu.Text = 'Leitura disponível apenas para NVIDIA com driver instalado.' }
+    }
+    $global:Net = @{ At = $now; Down = $down; Up = $up }
+}
+function global:Show-MonitorView {
+    $wrap = New-Wrap; $mon = @{}
+    foreach ($g in @(@('cpu', 'Processador (últimos minutos)'), @('mem', 'Memória (últimos minutos)'))) {
+        $stack = New-Tile $wrap $g[1] '0 a 100%' '' @() 786
+        $line = New-Object Windows.Shapes.Polyline; $line.Stroke = (Col '#E2B45C'); $line.StrokeThickness = 2; $line.Height = 102; $line.Width = 745
+        [void]$stack.Children.Add($line); $mon[$g[0]] = $line
+    }
+    $mon.net = New-Text (New-Tile $wrap 'Rede' 'Só lê os contadores do Windows, sem usar sua internet') 'Medindo...' 16
+    $mon.gpu = New-Text (New-Tile $wrap 'Temperatura e uso da GPU') 'Lendo...' 16
+    $list = (Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 8 | ForEach-Object { "$($_.ProcessName): $(Format-Bytes $_.WorkingSet64)" }) -join "`n"
+    [void](New-Tile $wrap 'Programas que mais usam memória' '' $list @(@{T='Atualizar'; A={ Show-Page 'monitor' }}))
+    $health = 'Informação indisponível neste PC.'
+    try { $health = (Get-PhysicalDisk | ForEach-Object { "$($_.FriendlyName) ($($_.MediaType)): $($_.HealthStatus)" }) -join "`n" } catch {}
+    [void](New-Tile $wrap 'Saúde dos discos' 'Estado informado pelo Windows' $health)
+    $sheet = ''
+    try {
+        $sheet = @(
+            "Windows: $((Get-CimInstance Win32_OperatingSystem).Caption)"
+            "CPU: $((Get-CimInstance Win32_Processor).Name)"
+            "Placa-mãe: $((Get-CimInstance Win32_BaseBoard | ForEach-Object { "$($_.Manufacturer) $($_.Product)" }))"
+            "BIOS: $((Get-CimInstance Win32_BIOS).SMBIOSBIOSVersion)"
+            "RAM: $(Format-Bytes ((Get-CimInstance Win32_PhysicalMemory | Measure-Object Capacity -Sum).Sum))"
+            "GPU: $((Get-CimInstance Win32_VideoController).Name -join ', ')") -join "`n"
+    } catch { $sheet = 'Não foi possível ler a ficha.' }
+    [void](New-Tile $wrap 'Ficha do PC' '' $sheet @(
+        @{T='Copiar'; A={ [Windows.Clipboard]::SetText($sheet); Set-UiStatus 'Ficha copiada.' }.GetNewClosure()},
+        @{T='Exportar'; A={ $sheet | Set-Content -LiteralPath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'ficha-do-pc.txt') -Encoding UTF8; Set-UiStatus 'Salva na Área de Trabalho.' }.GetNewClosure()}))
+    $global:Mon = $mon
+}
+
+# 11 a 14: jogos
+function global:Get-Games {
+    try {
+        $steam = (Get-ItemProperty 'HKCU:\Software\Valve\Steam').SteamPath
+        $libs = @($steam) + @([regex]::Matches((Get-Content -Raw "$steam\steamapps\libraryfolders.vdf"), '"path"\s+"([^"]+)"') | ForEach-Object { $_.Groups[1].Value.Replace('\\', '\') })
+        foreach ($lib in $libs | ForEach-Object { $_.Replace('/', '\').ToLower() } | Sort-Object -Unique) {
+            foreach ($f in Get-ChildItem "$lib\steamapps\appmanifest_*.acf" -ErrorAction SilentlyContinue) {
+                $t = Get-Content -Raw -Encoding UTF8 $f.FullName
+                if ($t -match '"name"\s+"([^"]+)"') { $name = $Matches[1]; if ($t -match '"installdir"\s+"([^"]+)"') { @{ Name = $name; Id = ($f.BaseName -replace 'appmanifest_'); Store = 'Steam'; Path = "$lib\steamapps\common\$($Matches[1])" } } }
+            }
+        }
+    } catch {}
+    foreach ($f in Get-ChildItem "$env:ProgramData\Epic\EpicGamesLauncher\Data\Manifests\*.item" -ErrorAction SilentlyContinue) {
+        try { $j = Get-Content -Raw -Encoding UTF8 $f.FullName | ConvertFrom-Json; @{ Name = $j.DisplayName; Store = 'Epic'; Path = $j.InstallLocation } } catch {}
+    }
+}
+function global:Restore-Backups {
+    try {
+        $target = Test-SafeTarget -Path $global:TargetPath
+        $root = Join-Path $target '.cebep-backups'
+        if (-not (Test-Path -LiteralPath $root)) { Set-UiStatus 'Não há backups na pasta escolhida.'; return }
+        if ([Windows.MessageBox]::Show("Restaurar os arquivos originais em:`n$target`n`nFeche o jogo antes.", 'CEBEP', 'YesNo', 'Warning') -ne 'Yes') { return }
+        $done = @{}
+        foreach ($dir in Get-ChildItem -LiteralPath $root -Directory | Sort-Object Name) {
+            foreach ($f in Get-ChildItem -LiteralPath $dir.FullName -Recurse -File) {
+                $rel = $f.FullName.Substring($dir.FullName.Length + 1)
+                if ($done[$rel]) { continue }
+                $dest = Join-Path $target $rel
+                Assert-NoReparsePoint -Path $dest -Boundary $target
+                Copy-Item -LiteralPath $f.FullName -Destination $dest -Force; $done[$rel] = $true
+            }
+        }
+        Set-UiStatus "Restaurados: $($done.Count) arquivo(s) em $target"
+    } catch { Set-UiStatus $_.Exception.Message }
+}
+function global:Show-GamesView {
+    $top = New-Wrap
+    [void](New-Tile $top 'Restaurar DLLs originais' 'Usa o backup da pasta escolhida' "$global:TargetPath" @(@{T='Restaurar'; A={ Restore-Backups }}))
+    [void](New-Tile $top 'Versões novas' 'Consulta o GitHub (usa poucos dados)' 'Compara DLSS, FSR e XeSS com o catálogo. Não atualiza sozinho.' @(@{T='Verificar'; A={
+        $report = foreach ($c in @(@('dlss', 'NVIDIA/DLSS'), @('fsr', 'GPUOpen-LibrariesAndSDKs/FidelityFX-SDK'), @('xess', 'intel/xess'))) {
+            $have = ($global:Packages | Where-Object { $_.Id -eq $c[0] }).Title
+            try { "$have  |  último lançamento: $((Invoke-RestMethod "https://api.github.com/repos/$($c[1])/releases/latest" -Headers @{'User-Agent'='CEBEP'} -TimeoutSec 10).tag_name)" } catch { "$have  |  não foi possível consultar" }
+        }
+        [void][Windows.MessageBox]::Show(($report -join "`n"), 'Versões') }}))
+    [void](New-Tile $top 'Drivers de vídeo' 'Sites oficiais' '' @(
+        @{T='NVIDIA'; A={ Show-OpenUrl 'https://www.nvidia.com/Download/index.aspx' }},
+        @{T='AMD'; A={ Show-OpenUrl 'https://www.amd.com/en/support/download/drivers.html' }}))
+    $wrap = New-Wrap
+    $games = @(Get-Games)
+    foreach ($game in $games) {
+        $path = $game.Path
+        [void](New-Tile $wrap $game.Name $game.Store $path @(@{T='Usar nos runtimes'; A={ $global:TargetPath = $path; Show-Page 'runtimes' }.GetNewClosure()}))
+    }
+    if (-not $games.Count) { [void](New-Text $global:Body 'Nenhum jogo da Steam ou Epic encontrado.' 16) }
+}
+
+# 2, 15, 19, 20: ferramentas
+function global:Find-Duplicates {
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    if ($dlg.ShowDialog() -ne 'OK') { return }
+    $global:IsBusy = $true
+    try {
+        Set-UiStatus 'Listando arquivos acima de 1 MB...'
+        $same = Get-ChildItem -LiteralPath $dlg.SelectedPath -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 1MB } | Group-Object Length | Where-Object Count -gt 1
+        $found = @(foreach ($g in $same) {
+            Set-UiStatus "Comparando $($g.Group[0].Name)..."
+            $g.Group | ForEach-Object { try { [pscustomobject]@{ File = $_; Hash = (Get-FileHash -LiteralPath $_.FullName).Hash } } catch {} } | Group-Object Hash | Where-Object Count -gt 1
+        })
+        $wrap = New-Wrap
+        foreach ($d in $found | Sort-Object { $_.Group[0].File.Length } -Descending | Select-Object -First 30) {
+            $first = $d.Group[0].File.FullName
+            [void](New-Tile $wrap "$($d.Count) cópias de $(Format-Bytes $d.Group[0].File.Length)" '' (($d.Group.File.FullName) -join "`n") @(@{T='Mostrar na pasta'; A={ Start-Process explorer.exe "/select,`"$first`"" }.GetNewClosure()}))
+        }
+        Set-UiStatus "Grupos de duplicados: $($found.Count). Nada foi apagado."
+    } finally { $global:IsBusy = $false }
+}
+function global:Show-ToolsView {
+    $wrap = New-Wrap
+    [void](New-Tile $wrap 'Arquivos duplicados' 'Só mostra, não apaga' 'Escolha uma pasta para comparar.' @(@{T='Escolher pasta'; A={ Find-Duplicates }}))
+    [void](New-Tile $wrap 'Tema de cores' 'Vale na próxima abertura' '' @(foreach ($name in $global:Themes) { @{T=$name; A={ Set-Content -LiteralPath $global:ThemeFile $name; Set-UiStatus "Tema $name salvo. Feche e abra o app." }.GetNewClosure()} }))
+    [void](New-Tile $wrap 'Ponto de restauração' 'Opcional, pede administrador' 'Requer a Proteção do Sistema ativada.' @(@{T='Criar ponto'; A={ New-RestorePoint }}))
+    $log = 'Nada registrado ainda.'
+    if (Test-Path -LiteralPath $global:LogFile) { $log = (Get-Content -LiteralPath $global:LogFile -Encoding UTF8 -Tail 25) -join "`n" }
+    [void](New-Tile $wrap 'Histórico' 'Últimas ações' $log @() 760)
+}
+
+$global:BasePage = ${function:Show-Page}
+function global:Show-Page {
+    param([string]$Page)
+    if ($global:IsBusy) { return }
+    $global:Mon = $null; $global:Page = $Page
+    & $global:BasePage $Page
+    switch ($Page) { 'monitor' { Show-MonitorView } 'games' { Show-GamesView } 'tools' { Show-ToolsView } }
+}
+
+# 17: busca
+$global:Search = $Win.FindName('Search')
+$global:Search.Add_TextChanged({
+    $q = $global:Search.Text.Trim()
+    if (-not $q) { Show-Page $global:Page; return }
+    if ($global:IsBusy) { return }
+    $global:Body.Children.Clear(); $global:Gauges = $null; $global:Mon = $null
+    $wrap = New-Wrap
+    $index = @{ home='discos espaço placas de vídeo'; runtimes='runtimes dlss fsr xess dll instalar'; windows='visual c++ .net webview directx'; cleanup='limpeza lixeira cache chrome edge temp'; optimize='otimização energia sfc dism reparar modo de jogo'; monitor='monitor temperatura memória processador rede saúde ssd ficha programas'; games='jogos steam epic restaurar backup drivers versões'; tools='duplicados tema cores restauração histórico' }
+    foreach ($entry in $index.GetEnumerator()) {
+        if ($entry.Value.IndexOf($q, [StringComparison]::CurrentCultureIgnoreCase) -ge 0) {
+            $key = $entry.Key
+            [void](New-Tile $wrap $entry.Value '' '' @(@{T='Abrir'; A={ Show-Page $key }.GetNewClosure()}))
+        }
+    }
+})
+
+# 18: bandeja
+$global:Tray = New-Object System.Windows.Forms.NotifyIcon
+$global:Tray.Icon = New-Object System.Drawing.Icon((Join-Path $PSScriptRoot 'assets\icon.ico')); $global:Tray.Text = 'CEBEP'; $global:Tray.Visible = $true
+$global:OpenWin = { $global:Win.Show(); $global:Win.WindowState = 'Normal'; [void]$global:Win.Activate() }
+$menu = New-Object System.Windows.Forms.ContextMenuStrip
+[void]$menu.Items.Add('Abrir', $null, $global:OpenWin)
+[void]$menu.Items.Add('Limpeza', $null, { & $global:OpenWin; Show-Page 'cleanup' })
+[void]$menu.Items.Add('Monitor', $null, { & $global:OpenWin; Show-Page 'monitor' })
+[void]$menu.Items.Add('Sair', $null, { $global:Win.Close() })
+$global:Tray.ContextMenuStrip = $menu; $global:Tray.Add_DoubleClick($global:OpenWin)
+
+$global:Root = $Win.Content
+$global:Toasts = New-Object Windows.Controls.StackPanel
+$global:Toasts.HorizontalAlignment = 'Right'; $global:Toasts.VerticalAlignment = 'Bottom'; $global:Toasts.Margin = '0,0,24,52'
+[void]$global:Root.Children.Add($global:Toasts)
+
+# 53/54: avisos no canto, com cor de estado
+function global:Show-Toast([string]$Text, [string]$Color = '#2E9E5B') {
+    $box = New-Object Windows.Controls.Border
+    $box.Background = '#F2101010'; $box.BorderBrush = $Color; $box.BorderThickness = '5,0,0,0'; $box.Padding = '14,10'; $box.Margin = '0,8,0,0'; $box.MaxWidth = 380
+    $t = New-Object Windows.Controls.TextBlock; $t.Text = $Text; $t.Foreground = '#FFFFFF'; $t.TextWrapping = 'Wrap'; $box.Child = $t
+    [void]$global:Toasts.Children.Add($box)
+    $timer = New-Object Windows.Threading.DispatcherTimer; $timer.Interval = [TimeSpan]::FromSeconds(5)
+    $timer.Add_Tick({ $timer.Stop(); $global:Toasts.Children.Remove($box) }.GetNewClosure()); $timer.Start()
+}
+$global:Status6 = ${function:Set-UiStatus}
+function global:Set-UiStatus {
+    param([string]$Text, [int]$Percent = -1)
+    & $global:Status6 $Text $Percent
+    if ($Text -match 'não |cancelad|indisponível') { Show-Toast $Text '#E5484D' }
+    elseif ($Text -match 'concluíd|Removidos|Restaurados|ativado|criado|copiada|Salva|salvo') { Show-Toast $Text }
+}
+
+# 35 e 41: títulos de impacto e botão com efeito de carimbo
+$global:Text6 = ${function:New-Text}
+function global:New-Text {
+    param($Parent, [string]$Text, [int]$Size = 14, [string]$Color = '#F5EFE6', [string]$Margin = '0,0,0,6')
+    $t = & $global:Text6 $Parent $Text $Size $Color $Margin
+    if ($Size -ge 20) { $t.FontFamily = 'Impact, Bahnschrift' }
+    return $t
+}
+function global:Add-Stamp($Button) {
+    $scale = New-Object Windows.Media.ScaleTransform
+    $Button.RenderTransform = $scale; $Button.RenderTransformOrigin = '0.5,0.5'
+    $Button.Add_PreviewMouseDown({
+        Start-Anim $scale ([Windows.Media.ScaleTransform]::ScaleXProperty) 0.86 1 0.3
+        Start-Anim $scale ([Windows.Media.ScaleTransform]::ScaleYProperty) 0.86 1 0.3
+    }.GetNewClosure())
+}
+$global:Btn6 = ${function:New-Btn}
+function global:New-Btn {
+    param($Parent, [string]$Text, [scriptblock]$Action, [string]$Color)
+    $b = & $global:Btn6 @PSBoundParameters
+    Add-Stamp $b; return $b
+}
+
+# 46 e 55: menu recolhível e dicas
+foreach ($b in $global:Nav.Children) { Add-Stamp $b; $b.ToolTip = $b.Content.Children[1].Text }
+$global:Side = $global:Nav.Parent
+$toggle = & $global:Btn6 $global:Side ([string][char]0x2630) {
+    $border = $global:Side.Parent.Parent
+    $show = if ($border.Width -lt 100) { 'Visible' } else { 'Collapsed' }
+    $border.Width = if ($show -eq 'Visible') { 196 } else { 96 }
+    foreach ($child in $global:Side.Children) { if ($child -ne $global:Nav -and $child.Tag -ne 'toggle') { $child.Visibility = $show } }
+    foreach ($b in $global:Nav.Children) { $b.Content.Children[1].Visibility = $show }
+}
+$toggle.Tag = 'toggle'; $global:Side.Children.Remove($toggle); $global:Side.Children.Insert(0, $toggle)
+
+# 34 e 42: raios girando e fundo que reage ao mouse
+$sky = $Win.FindName('Sky')
+$geo = ''
+foreach ($deg in 0..17) {
+    $a = $deg * [Math]::PI / 9; $z = $a + 0.17
+    $geo += "M0,0 L$([int](1400*[Math]::Cos($a))),$([int](1400*[Math]::Sin($a))) L$([int](1400*[Math]::Cos($z))),$([int](1400*[Math]::Sin($z))) Z "
+}
+$rays = New-Object Windows.Shapes.Path; $rays.Data = [Windows.Media.Geometry]::Parse($geo); $rays.Fill = (Col '#B3132B'); $rays.Opacity = 0.09
+[Windows.Controls.Canvas]::SetLeft($rays, 900); [Windows.Controls.Canvas]::SetTop($rays, 200)
+$turn = New-Object Windows.Media.RotateTransform; $rays.RenderTransform = $turn; [void]$sky.Children.Add($rays)
+Start-Anim $turn ([Windows.Media.RotateTransform]::AngleProperty) 0 360 120 -Loop
+$global:Drift = New-Object Windows.Media.TranslateTransform; $sky.RenderTransform = $global:Drift
+$Win.Add_MouseMove({ param($s, $e) if ($global:Motion) { $p = $e.GetPosition($global:Win); $global:Drift.X = $p.X / -40; $global:Drift.Y = $p.Y / -40 } })
+
+# 38: transição entre páginas
+$global:Slide = New-Object Windows.Media.TranslateTransform; $global:Body.RenderTransform = $global:Slide
+$global:Page6 = ${function:Show-Page}
+function global:Show-Page {
+    param([string]$Page)
+    if ($global:IsBusy) { return }
+    & $global:Page6 $Page
+    Start-Anim $global:Slide ([Windows.Media.TranslateTransform]::XProperty) 60 0 0.4
+}
+
+# 20: painel flutuante, liga/desliga e troca de monitor na hora
+$global:Hud = New-Object Windows.Window
+$global:Hud.WindowStyle = 'None'; $global:Hud.AllowsTransparency = $true; $global:Hud.Background = '#CC000000'
+$global:Hud.Topmost = $true; $global:Hud.ShowInTaskbar = $false; $global:Hud.ShowActivated = $false; $global:Hud.SizeToContent = 'WidthAndHeight'
+$global:HudText = New-Object Windows.Controls.TextBlock; $global:HudText.Foreground = '#FFFFFF'; $global:HudText.FontSize = 15; $global:HudText.Margin = '12,8'
+$global:HudText.Text = 'CEBEP'; $global:Hud.Content = $global:HudText
+$global:Hud.Add_MouseLeftButtonDown({ $global:Hud.DragMove() })
+function global:Move-Hud($Screen) {
+    $scale = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width / [Windows.SystemParameters]::PrimaryScreenWidth
+    $global:Hud.Left = $Screen.WorkingArea.Left / $scale + 16; $global:Hud.Top = $Screen.WorkingArea.Top / $scale + 16
+    $global:Hud.Show()
+}
+
+# 19: alertas e atualização do painel
+$global:Goals6 = ${function:Update-Goals}
+function global:Update-Goals {
+    & $global:Goals6
+    $gpu = ''; $temp = 0
+    if ($global:Hud.IsVisible -or (++$global:GpuTick % 20 -eq 0)) {
+        try { $f = (@(& nvidia-smi.exe --query-gpu=temperature.gpu,utilization.gpu --format=csv,noheader,nounits)[0]) -split ', '; $temp = [int]$f[0]; $gpu = "`nGPU $($f[1])%  $temp °C" } catch {}
+    }
+    $global:HudText.Text = ('CPU {0:N0}%  RAM {1:N0}%' -f $global:Hist.cpu[-1], $global:Hist.mem[-1]) + $gpu
+    if ($temp -ge 85 -and -not $global:Warned.gpu) { Show-Toast "GPU quente: $temp °C" '#F5A524'; $global:Warned.gpu = $true }
+    if (-not $global:Warned.disk) {
+        try { $d = New-Object IO.DriveInfo($env:SystemDrive); if ($d.AvailableFreeSpace -lt 0.1 * $d.TotalSize) { Show-Toast 'Disco do sistema com menos de 10% livre.' '#F5A524' } } catch {}
+        $global:Warned.disk = $true
+    }
+}
+$global:Warned = @{}
+
+# 5: GOG, EA e Ubisoft
+$global:Games6 = ${function:Get-Games}
+function global:Get-Games {
+    & $global:Games6
+    foreach ($store in @(@('GOG', 'GOG.com\Games', 'path'), @('EA', 'EA Games', 'Install Dir'), @('Ubisoft', 'Ubisoft\Launcher\Installs', 'InstallDir'))) {
+        foreach ($key in Get-ChildItem "HKLM:\SOFTWARE\WOW6432Node\$($store[1])" -ErrorAction SilentlyContinue) {
+            $v = Get-ItemProperty $key.PSPath
+            $path = $v.($store[2])
+            if ($path) { @{ Name = $(if ($v.gameName) { $v.gameName } else { Split-Path ($path.TrimEnd('\', '/')) -Leaf }); Store = $store[0]; Path = $path } }
+        }
+    }
+}
+
+# 11, 17, 22, 23, 25
+function global:Find-Large {
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    if ($dlg.ShowDialog() -ne 'OK') { return }
+    Set-UiStatus 'Procurando arquivos grandes e antigos...'
+    $old = (Get-Date).AddDays(-180)
+    $found = @(Get-ChildItem -LiteralPath $dlg.SelectedPath -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 500MB -and $_.LastWriteTime -lt $old } | Sort-Object Length -Descending | Select-Object -First 30)
+    $wrap = New-Wrap
+    foreach ($f in $found) {
+        $full = $f.FullName
+        [void](New-Tile $wrap $f.Name (Format-Bytes $f.Length) $full @(@{T='Mostrar na pasta'; A={ Start-Process explorer.exe "/select,`"$full`"" }.GetNewClosure()}))
+    }
+    Set-UiStatus "Busca concluída: $($found.Count) arquivo(s). Nada foi apagado."
+}
+function global:Set-GameMode([bool]$On) {
+    $file = Join-Path $global:AppData 'plano.txt'
+    if ($On) {
+        if (-not (Test-Path $file) -and "$(powercfg.exe /getactivescheme)" -match '[0-9a-f-]{36}') { Set-Content $file $Matches[0] }
+        powercfg.exe /setactive SCHEME_MIN
+        if ($LASTEXITCODE) { Set-UiStatus 'Alto desempenho indisponível neste PC.' } else { Set-UiStatus 'Modo jogo ativado.' }
+    } elseif (Test-Path $file) { powercfg.exe /setactive (Get-Content $file); Remove-Item $file; Set-UiStatus 'Plano anterior: restauração concluída.' }
+}
+$global:Tools6 = ${function:Show-ToolsView}
+function global:Show-ToolsView {
+    $wrap = New-Wrap
+    [void](New-Tile $wrap 'Painel flutuante' 'Arraste para reposicionar' 'Não aparece sobre jogos em tela cheia exclusiva.' @(
+        @(@{T='Desligar'; A={ $global:Hud.Hide() }})
+        $n = 0
+        foreach ($screen in [System.Windows.Forms.Screen]::AllScreens) { $n++; @{T="Ligar no monitor $n"; A={ Move-Hud $screen }.GetNewClosure()} }))
+    [void](New-Tile $wrap 'Modo jogo' 'Um clique, reversível' 'Usa o plano de alto desempenho.' @(@{T='Ativar'; A={ Set-GameMode $true }}, @{T='Desfazer'; A={ Set-GameMode $false }}))
+    [void](New-Tile $wrap 'Arquivos grandes e antigos' '500 MB ou mais, sem mudança há 6 meses' 'Só mostra, não apaga.' @(@{T='Escolher pasta'; A={ Find-Large }}))
+    [void](New-Tile $wrap 'Velocidade do disco' 'Administrador' 'Teste do Windows (WinSAT) no disco do sistema.' @(@{T='Testar'; A={ & $global:BaseElevated 'cmd.exe' "/k winsat disk -drive $($env:SystemDrive[0])" 'Teste de disco' }}))
+    [void](New-Tile $wrap 'Drivers com problema' '' 'Lista dispositivos com erro no Windows.' @(@{T='Verificar'; A={
+        $bad = @(Get-CimInstance Win32_PnPEntity | Where-Object { $_.ConfigManagerErrorCode -ne 0 } | ForEach-Object { "$($_.Name) (código $($_.ConfigManagerErrorCode))" })
+        [void][Windows.MessageBox]::Show($(if ($bad.Count) { $bad -join "`n" } else { 'Nenhum dispositivo com erro.' }), 'Drivers') }}))
+    [void](New-Tile $wrap 'Instalar programas' 'Via winget (usa internet)' '' @(foreach ($app in @(@('Steam','Valve.Steam'), @('Discord','Discord.Discord'), @('7-Zip','7zip.7zip'), @('VLC','VideoLAN.VLC'), @('OBS','OBSProject.OBSStudio'))) {
+        $id = $app[1]
+        @{T=$app[0]; A={ Start-Process cmd.exe "/k winget install --id $id -e" }.GetNewClosure()} }))
+    & $global:Tools6
+}
+$Win.Add_Closed({ $global:Hud.Close() })
+
+# 32: abertura com a estrela se montando
+if ($global:Motion) {
+    $splash = New-Object Windows.Controls.Grid; $splash.Background = (Col '#14080B')
+    $stack = New-Object Windows.Controls.StackPanel; $stack.VerticalAlignment = 'Center'; $stack.HorizontalAlignment = 'Center'; [void]$splash.Children.Add($stack)
+    $star = & $global:Text6 $stack ([string][char]0x2605) 180 (Col '#E2B45C') '0'; $star.HorizontalAlignment = 'Center'
+    [void](New-Text $stack 'CEBEP URSS STORE' 40)
+    $zoom = New-Object Windows.Media.ScaleTransform; $spin = New-Object Windows.Media.RotateTransform
+    $group = New-Object Windows.Media.TransformGroup; $group.Children.Add($zoom); $group.Children.Add($spin)
+    $star.RenderTransform = $group; $star.RenderTransformOrigin = '0.5,0.54'
+    [void]$global:Root.Children.Add($splash)
+    Start-Anim $zoom ([Windows.Media.ScaleTransform]::ScaleXProperty) 0 1 1.1
+    Start-Anim $zoom ([Windows.Media.ScaleTransform]::ScaleYProperty) 0 1 1.1
+    Start-Anim $spin ([Windows.Media.RotateTransform]::AngleProperty) -360 0 1.2
+    $wait = New-Object Windows.Threading.DispatcherTimer; $wait.Interval = [TimeSpan]::FromSeconds(1.9)
+    $wait.Add_Tick({ $wait.Stop(); $global:Root.Children.Remove($splash) }.GetNewClosure()); $wait.Start()
+}
+
+function global:Ask([string]$Text) { [Windows.MessageBox]::Show($Text, 'CEBEP', 'YesNo', 'Warning') -eq 'Yes' }
+function global:New-List([string]$Title) {
+    $global:Body.Children.Clear()
+    [void](New-Text $global:Body $Title 24)
+    [void](New-Btn $global:Body 'Voltar' { Show-Page 'tools' })
+    return (New-Wrap)
+}
+# 10: mapa do disco
+function global:Show-DiskMap {
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    if ($dlg.ShowDialog() -ne 'OK') { return }
+    $sizes = @(foreach ($d in Get-ChildItem -LiteralPath $dlg.SelectedPath -Directory -ErrorAction SilentlyContinue) { Set-UiStatus "Medindo $($d.Name)..."; @{ Name = $d.Name; Size = (Get-FolderSizeSafe -Path $d.FullName) } }) | Sort-Object { $_.Size } -Descending | Select-Object -First 12
+    [void](New-List "Mapa de $($dlg.SelectedPath)")
+    $max = [Math]::Max(1, [double](@($sizes)[0].Size))
+    foreach ($s in $sizes) {
+        [void](New-Text $global:Body "$($s.Name): $(Format-Bytes $s.Size)")
+        $bar = New-Object Windows.Controls.Border; $bar.Height = 14; $bar.Width = 700 * $s.Size / $max; $bar.HorizontalAlignment = 'Left'; $bar.Background = (Col '#E2B45C'); $bar.Margin = '0,0,0,8'
+        [void]$global:Body.Children.Add($bar)
+        Start-Anim $bar ([Windows.FrameworkElement]::WidthProperty) 0 $bar.Width 0.8
+    }
+    Set-UiStatus 'Mapa concluído.'
+}
+# 12: organizar Downloads, com desfazer
+function global:Move-Downloads([bool]$Undo) {
+    $log = Join-Path $global:AppData 'organizar.csv'; $root = Join-Path $env:USERPROFILE 'Downloads'; $n = 0
+    if ($Undo) {
+        if (-not (Test-Path $log)) { Set-UiStatus 'Nada para desfazer.'; return }
+        foreach ($m in Import-Csv $log) { if ((Test-Path -LiteralPath $m.To) -and -not (Test-Path -LiteralPath $m.From)) { Move-Item -LiteralPath $m.To -Destination $m.From; $n++ } }
+        Remove-Item $log
+    } elseif (Ask "Separar os arquivos de $root em subpastas por tipo?") {
+        $types = @{ Imagens = '.jpg .jpeg .png .gif .webp'; Videos = '.mp4 .mkv .mov .avi'; Documentos = '.pdf .docx .xlsx .pptx .txt'; Instaladores = '.exe .msi'; Compactados = '.zip .rar .7z' }
+        foreach ($f in Get-ChildItem -LiteralPath $root -File) {
+            $kind = $types.Keys | Where-Object { ($types[$_] -split ' ') -contains $f.Extension.ToLower() } | Select-Object -First 1
+            if (-not $kind) { continue }
+            $dir = Join-Path $root $kind; $to = Join-Path $dir $f.Name
+            if (Test-Path -LiteralPath $to) { continue }
+            New-Item -ItemType Directory $dir -Force | Out-Null
+            try { Move-Item -LiteralPath $f.FullName -Destination $to; [pscustomobject]@{ From = $f.FullName; To = $to } | Export-Csv $log -Append -NoTypeInformation -Encoding UTF8; $n++ } catch {}
+        }
+    }
+    Set-UiStatus "Organização concluída: $n arquivo(s) movidos."
+}
+# 13 e 16: programas e possíveis restos
+function global:Get-Programs { Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -and $_.UninstallString -and -not $_.SystemComponent } | Sort-Object DisplayName -Unique }
+function global:Show-Programs {
+    $wrap = New-List 'Desinstalar programas'
+    foreach ($p in Get-Programs) {
+        $name = $p.DisplayName; $cmd = $p.UninstallString
+        [void](New-Tile $wrap $name $p.DisplayVersion '' @(@{T='Desinstalar'; A={ if (Ask "Desinstalar $name?") { Start-Process cmd.exe "/c `"$cmd`""; Set-UiStatus 'Siga o desinstalador do programa.' } }.GetNewClosure()}))
+    }
+}
+function global:Show-Leftovers {
+    $names = (Get-Programs | ForEach-Object { "$($_.DisplayName) $($_.Publisher)" }) -join ' '
+    $wrap = New-List 'Possíveis restos (confira antes de apagar)'
+    foreach ($d in Get-ChildItem $env:APPDATA, $env:LOCALAPPDATA -Directory -ErrorAction SilentlyContinue) {
+        if ($d.Name -match '^(Microsoft|Packages|Temp|CrashDumps|CEBEP)' -or $names.IndexOf($d.Name, [StringComparison]::OrdinalIgnoreCase) -ge 0) { continue }
+        $full = $d.FullName
+        [void](New-Tile $wrap $d.Name 'Sem programa com o mesmo nome' $full @(@{T='Abrir pasta'; A={ Start-Process explorer.exe "`"$full`"" }.GetNewClosure()}))
+    }
+}
+# 14: inicialização (do usuário atual), reversível
+function global:Show-Startup {
+    $on = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'; $off = 'HKCU:\Software\CEBEP\RunOff'
+    if (-not (Test-Path $off)) { New-Item $off -Force | Out-Null }
+    $wrap = New-List 'Programas de inicialização do seu usuário'
+    foreach ($pair in @(@($on, $off, 'Ativo', 'Desativar'), @($off, $on, 'Desativado', 'Reativar'))) {
+        $from = $pair[0]; $to = $pair[1]; $key = Get-Item $from
+        foreach ($name in $key.GetValueNames() | Where-Object { $_ }) {
+            [void](New-Tile $wrap $name $pair[2] "$($key.GetValue($name))" @(@{T=$pair[3]; A={
+                $k = Get-Item $from
+                New-ItemProperty $to -Name $name -Value $k.GetValue($name, $null, 'DoNotExpandEnvironmentNames') -PropertyType $k.GetValueKind($name) -Force | Out-Null
+                Remove-ItemProperty $from -Name $name; Show-Startup }.GetNewClosure()}))
+        }
+    }
+}
+# 30: assistente inicial / 15: lembrete de limpeza
+function global:Start-Wizard {
+    [void][Windows.MessageBox]::Show("Bem-vindo à CEBEP!`n`n1. Escolha um tema em Ferramentas.`n2. Em Jogos, selecione um jogo.`n3. Clique com o botão direito num cartão para ver detalhes.", 'Primeiros passos')
+    if (Ask 'Lembrar você de fazer limpeza a cada 7 dias (ao abrir o app)?') { Set-Content (Join-Path $global:AppData 'lembrete.txt') (Get-Date).ToString('o') }
+}
+$global:Tools7 = ${function:Show-ToolsView}
+function global:Show-ToolsView {
+    $wrap = New-Wrap
+    [void](New-Tile $wrap 'Discos e arquivos' '' '' @(@{T='Mapa do disco'; A={ Show-DiskMap }}, @{T='Organizar Downloads'; A={ Move-Downloads $false }}, @{T='Desfazer'; A={ Move-Downloads $true }}))
+    [void](New-Tile $wrap 'Programas' '' '' @(@{T='Desinstalar'; A={ Show-Programs }}, @{T='Inicialização'; A={ Show-Startup }}, @{T='Restos'; A={ Show-Leftovers }}))
+    [void](New-Tile $wrap 'Atualizar programas' 'Via winget (usa internet)' 'Liste e depois informe o ID do que quer atualizar.' @(
+        @{T='Listar'; A={ Start-Process cmd.exe '/k winget upgrade' }},
+        @{T='Atualizar um'; A={ $id = [Microsoft.VisualBasic.Interaction]::InputBox('ID do programa:', 'CEBEP'); if ($id -match '^[\w.+-]+$') { Start-Process cmd.exe "/k winget upgrade --id $id -e" } }}))
+    [void](New-Tile $wrap 'Temperaturas' 'Administrador' 'CPU e SSD, quando o hardware informa ao Windows.' @(@{T='Ler'; A={ & $global:BaseElevated 'powershell.exe' '-NoExit -Command "Get-PhysicalDisk | ForEach-Object { $_.FriendlyName; ($_ | Get-StorageReliabilityCounter).Temperature }; Get-CimInstance -Namespace root/wmi MSAcpi_ThermalZoneTemperature | ForEach-Object { ''Zona térmica: '' + ($_.CurrentTemperature / 10 - 273.15) }"' 'Temperaturas' }}))
+    [void](New-Tile $wrap 'Assistente' '' '' @(@{T='Abrir'; A={ Start-Wizard }}))
+    & $global:Tools7
+}
+# 40: contagem animada
+function global:Start-Count($Label, [int64]$To) {
+    $state = @{ i = 0 }; $timer = New-Object Windows.Threading.DispatcherTimer; $timer.Interval = [TimeSpan]::FromMilliseconds(30)
+    $timer.Add_Tick({ $state.i++; $Label.Text = Format-Bytes ([int64]($To * $state.i / 30)); if ($state.i -ge 30) { $timer.Stop() } }.GetNewClosure()); $timer.Start()
+}
+# 7, 6 e 44: anti-cheat, perfil por pasta e engrenagem
+$global:Install7 = ${function:Install-Package}
+function global:Install-Package {
+    param($Package)
+    if ($global:TargetPath -and (Test-Path -LiteralPath $global:TargetPath)) {
+        $ac = Get-ChildItem -LiteralPath $global:TargetPath -Recurse -Depth 3 -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'EasyAntiCheat|BattlEye|^BEService' } | Select-Object -First 1
+        if ($ac -and -not (Ask "Anti-cheat detectado ($($ac.Name)). Trocar DLLs pode causar banimento. Continuar?")) { return }
+    }
+    $gear = New-Object Windows.Controls.TextBlock; $gear.Text = [string][char]0x2699; $gear.FontSize = 120; $gear.Foreground = (Col '#E2B45C'); $gear.HorizontalAlignment = 'Center'; $gear.VerticalAlignment = 'Center'; $gear.IsHitTestVisible = $false
+    $spin = New-Object Windows.Media.RotateTransform; $gear.RenderTransform = $spin; $gear.RenderTransformOrigin = '0.5,0.5'
+    [void]$global:Root.Children.Add($gear); Start-Anim $spin ([Windows.Media.RotateTransform]::AngleProperty) 0 360 2 -Loop
+    $target = $global:TargetPath
+    try { & $global:Install7 $Package } finally { $global:Root.Children.Remove($gear) }
+    if ((Get-PackageState -Package $Package -Target $target) -eq 'VERIFICADO') {
+        $ids = @(Get-Profile) + $Package.Id | Select-Object -Unique
+        Set-Content -LiteralPath (Get-ProfileFile) $ids
+    }
+}
+function global:Get-ProfileFile { Join-Path $global:AppData ('perfil_' + ($global:TargetPath -replace '[^\w]', '_') + '.txt') }
+function global:Get-Profile { if ($global:TargetPath) { Get-Content -LiteralPath (Get-ProfileFile) -ErrorAction SilentlyContinue } }
+# 49 e 48: filtros e abas
+function global:Add-Filter($Wrap, $Options) {
+    $bar = New-Object Windows.Controls.WrapPanel; $bar.Margin = '0,0,0,12'
+    $global:Body.Children.Insert($global:Body.Children.IndexOf($Wrap), $bar)
+    foreach ($o in $Options) {
+        $rx = $o[1]
+        [void](New-Btn $bar $o[0] { foreach ($card in $Wrap.Children) { $card.Visibility = if ($card.Tag -match $rx) { 'Visible' } else { 'Collapsed' } } }.GetNewClosure())
+    }
+}
+$global:Page7 = ${function:Show-Page}
+function global:Show-Page {
+    param([string]$Page)
+    if ($global:IsBusy) { return }
+    & $global:Page7 $Page
+    $wrap = $global:Body.Children[$global:Body.Children.Count - 1]
+    if ($Page -eq 'monitor') { Add-Filter $wrap @(@('Tudo', '.'), @('Gráficos', 'Processador \(|Memória \('), @('Hardware', 'Rede|GPU|Saúde'), @('Sistema', 'Programas|Ficha')) }
+    if ($Page -eq 'runtimes') {
+        Add-Filter $wrap @(@('Todos', '.'), @('DLSS', 'DLSS'), @('FSR', 'FSR'), @('XeSS', 'XeSS'))
+        foreach ($card in $wrap.Children) {
+            if ($card.Child.Children[1].Text -notmatch 'VERIFICADO') { continue }
+            $seal = New-Text $card.Child ([string][char]0x2714 + ' INSTALADO') 20 '#2E9E5B' '0,10,0,0'
+            $zoom = New-Object Windows.Media.ScaleTransform; $seal.RenderTransform = $zoom
+            Start-Anim $zoom ([Windows.Media.ScaleTransform]::ScaleXProperty) 2.5 1 0.6; Start-Anim $zoom ([Windows.Media.ScaleTransform]::ScaleYProperty) 2.5 1 0.6
+        }
+        $ids = @(Get-Profile)
+        if ($ids.Count) { [void](New-Btn $global:Body "Reinstalar perfil desta pasta ($($ids -join ', '))" { foreach ($p in $global:Packages | Where-Object { @(Get-Profile) -contains $_.Id }) { Install-Package -Package $p } }) }
+    }
+    # 3 e 9: capas da Steam e limpeza de shaders
+    if ($Page -eq 'games' -and $wrap -is [Windows.Controls.WrapPanel]) {
+        $games = @(Get-Games | Where-Object { $_.Store -eq 'Steam' })
+        $cache = "$((Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath)\appcache\librarycache"
+        $art = @(Get-ChildItem $cache -Recurse -Filter '*library_600x900.jpg' -ErrorAction SilentlyContinue)
+        foreach ($card in $wrap.Children) {
+            $game = $games | Where-Object { $_.Path -eq $card.Child.Children[2].Text } | Select-Object -First 1
+            if (-not $game) { continue }
+            $id = $game.Id
+            $file = $art | Where-Object { $_.FullName -match "[\\/]$id[\\/_]" } | Select-Object -First 1
+            if ($file) { try { $img = New-Object Windows.Controls.Image; $img.Source = [Windows.Media.Imaging.BitmapFrame]::Create([Uri]$file.FullName); $img.Height = 220; $card.Child.Children.Insert(0, $img) } catch {} }
+            $shader = Join-Path (Split-Path (Split-Path $game.Path)) "shadercache\$id"
+            [void](New-Btn $card.Child 'Limpar shaders' { if (Ask "Apagar o cache de shaders?`n$shader") { [int64]$n = 0; [int64]$s = 0; [int64]$k = 0; Clear-FolderContentsSafe -Path $shader -DeletedFiles ([ref]$n) -DeletedBytes ([ref]$s) -Skipped ([ref]$k); Set-UiStatus "Removidos: $n arquivo(s) de shader." } }.GetNewClosure())
+        }
+    }
+    # 33: cartaz original de cada página
+    $slogan = @{ runtimes = 'MAIS QUADROS, CAMARADA'; windows = 'BASE FORTE, PC FORTE'; cleanup = 'ORDEM NO DISCO'; optimize = 'FORÇA TOTAL'; monitor = 'VIGILÂNCIA DA MÁQUINA'; games = 'HORA DO JOGO'; tools = 'A OFICINA' }[$Page]
+    if ($slogan) {
+        $poster = New-Object Windows.Controls.Border; $poster.Background = (Col '#B3132B'); $poster.CornerRadius = '3,34,3,3'; $poster.Padding = '22,14'; $poster.Margin = '0,0,16,16'
+        $row = New-Object Windows.Controls.DockPanel; $poster.Child = $row
+        $art = New-Object Windows.Shapes.Path; $art.Data = [Windows.Media.Geometry]::Parse('M0,60 L90,0 L110,0 L30,60 Z M45,60 L135,0 L145,0 L70,60 Z M150,5 L158,27 L182,27 L163,41 L170,60 L150,48 L130,60 L137,41 L118,27 L142,27 Z'); $art.Fill = (Col '#E2B45C')
+        [Windows.Controls.DockPanel]::SetDock($art, 'Right'); [void]$row.Children.Add($art)
+        [void](New-Text $row $slogan 34 '#FFFFFF' '0')
+        $global:Body.Children.Insert(0, $poster)
+    }
+    # 39: marcador que desliza no menu
+    $active = $global:Nav.Children | Where-Object { $_.Tag -eq $Page }
+    if ($active) { $global:Win.UpdateLayout(); $y = $active.TranslatePoint((New-Object Windows.Point(0, 0)), $global:Nav).Y; Start-Anim $global:MarkMove ([Windows.Media.TranslateTransform]::YProperty) $global:MarkY $y 0.35; if (-not $global:Motion) { $global:MarkMove.Y = $y }; $global:MarkY = $y }
+}
+$mark = New-Object Windows.Controls.Border; $mark.Width = 5; $mark.Height = 38; $mark.Margin = '-8,0,0,-38'; $mark.HorizontalAlignment = 'Left'; $mark.Background = (Col '#E2B45C'); $mark.Tag = 'toggle'
+$global:MarkMove = New-Object Windows.Media.TranslateTransform; $global:MarkY = 0; $mark.RenderTransform = $global:MarkMove
+$global:Side.Children.Insert($global:Side.Children.IndexOf($global:Nav), $mark)
+# 31: emblema próprio (engrenagem e estrela)
+$logo = [Windows.Markup.XamlReader]::Parse('<Viewbox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Height="72" Margin="0,0,0,8"><Grid Width="80" Height="80"><Ellipse Stroke="#E2B45C" StrokeThickness="7" StrokeDashArray="1.3,0.9"/><Ellipse Margin="8" Fill="#B3132B"/><Path Fill="#F5EFE6" Data="M40,18 L45,33 L61,33 L48,43 L53,58 L40,49 L27,58 L32,43 L19,33 L35,33 Z"/></Grid></Viewbox>')
+$global:Side.Children.Insert(1, $logo)
+# 37: ícones próprios do menu
+$icons = @{ home='M2,11 L12,2 L22,11 M5,10 V21 H19 V10'; runtimes='M12,3 V16 M6,10 L12,16 L18,10 M4,21 H20'; windows='M3,3 H10 V10 H3 Z M14,3 H21 V10 H14 Z M3,14 H10 V21 H3 Z M14,14 H21 V21 H14 Z'; cleanup='M4,6 H20 M9,6 V3 H15 V6 M6,6 L7,21 H17 L18,6'; optimize='M13,2 L4,14 H11 L10,22 L20,9 H13 Z'; monitor='M2,13 H7 L10,4 L14,20 L17,13 H22'; games='M7,7 H17 L22,18 L18,19 L15,15 H9 L6,19 L2,18 Z'; tools='M4,20 L13,11 M13,11 C11,5 16,2 20,4 L16,8 L17,11 L20,11 L22,7 C23,13 17,15 13,11' }
+foreach ($b in $global:Nav.Children) {
+    $old = $b.Content.Children[0]
+    $path = New-Object Windows.Shapes.Path; $path.Data = [Windows.Media.Geometry]::Parse($icons[$b.Tag]); $path.Stroke = (Col '#E2B45C'); $path.StrokeThickness = 2; $path.Width = 24; $path.Height = 24
+    $path.Margin = '0,0,10,0'; $path.RenderTransform = $old.RenderTransform; $path.RenderTransformOrigin = '0.5,0.5'
+    $b.Content.Children.RemoveAt(0); $b.Content.Children.Insert(0, $path)
+}
+# 36: textura de papel
+$grain = New-Object Windows.Media.DrawingGroup; $rnd = New-Object Random 7
+foreach ($i in 1..90) { $grain.Children.Add((New-Object Windows.Media.GeometryDrawing([Windows.Media.Brushes]::White, $null, (New-Object Windows.Media.RectangleGeometry((New-Object Windows.Rect($rnd.Next(96), $rnd.Next(96), 1, 1))))))) }
+$brush = New-Object Windows.Media.DrawingBrush $grain; $brush.TileMode = 'Tile'; $brush.ViewportUnits = 'Absolute'; $brush.Viewport = New-Object Windows.Rect(0, 0, 96, 96)
+$paper = New-Object Windows.Shapes.Rectangle; $paper.Fill = $brush; $paper.Opacity = 0.07; $paper.IsHitTestVisible = $false; [void]$global:Root.Children.Add($paper)
+# 51: detalhes no botão direito
+$global:Detail = New-Object Windows.Controls.Border; $global:Detail.Width = 340; $global:Detail.HorizontalAlignment = 'Right'; $global:Detail.Background = '#FA101010'; $global:Detail.Padding = '20'; $global:Detail.Visibility = 'Collapsed'
+[void]$global:Root.Children.Add($global:Detail)
+$global:Tile7 = ${function:New-Tile}
+function global:New-Tile {
+    param($Parent, [string]$Title, [string]$Tag, [string]$Desc, [object[]]$Buttons, [int]$Width = 370)
+    $stack = & $global:Tile7 $Parent $Title $Tag $Desc $Buttons $Width
+    $stack.Parent.Add_MouseRightButtonUp({
+        $info = New-Object Windows.Controls.StackPanel
+        [void](New-Text $info $Title 22); [void](New-Text $info $Tag 14); [void](New-Text $info $Desc 14)
+        [void](New-Btn $info 'Fechar' { $global:Detail.Visibility = 'Collapsed' })
+        $global:Detail.Child = $info; $global:Detail.Visibility = 'Visible'
+    }.GetNewClosure())
+    return $stack
+}
+# 52: barra de título própria
+$chrome = New-Object Windows.Shell.WindowChrome; $chrome.CaptionHeight = 34; $chrome.GlassFrameThickness = '0'; $chrome.ResizeBorderThickness = '6'; $chrome.UseAeroCaptionButtons = $false
+[Windows.Shell.WindowChrome]::SetWindowChrome($Win, $chrome)
+$title = New-Object Windows.Controls.DockPanel; $title.Height = 34; $title.Background = '#000000'
+foreach ($def in @(@(0x2715, { $global:Win.Close() }), @(0x25A1, { $global:Win.WindowState = if ($global:Win.WindowState -eq 'Maximized') { 'Normal' } else { 'Maximized' } }), @(0x2013, { $global:Win.WindowState = 'Minimized' }))) {
+    $b = New-Btn $title ([string][char]$def[0]) $def[1] '#000000'; $b.Margin = '0'
+    [Windows.Controls.DockPanel]::SetDock($b, 'Right'); [Windows.Shell.WindowChrome]::SetIsHitTestVisibleInChrome($b, $true); $b.Padding = '16,4'
+}
+[void](New-Text $title 'CEBEP | URSS Store' 13 '#F5EFE6' '12,8,0,0')
+$main = $global:Root.Children[1]; [Windows.Controls.DockPanel]::SetDock($title, 'Top'); $main.Children.Insert(0, $title)
+$Win.Add_StateChanged({ $global:Root.Margin = if ($global:Win.WindowState -eq 'Maximized') { '7' } else { '0' } })
+# primeira abertura e lembrete
+$Win.Add_ContentRendered({
+    $seen = Join-Path $global:AppData 'visto.txt'; $rem = Join-Path $global:AppData 'lembrete.txt'
+    if (-not (Test-Path $seen)) { Set-Content $seen '1'; Start-Wizard }
+    elseif ((Test-Path $rem) -and ((Get-Date) - [datetime](Get-Content $rem)).TotalDays -ge 7) {
+        Set-Content $rem (Get-Date).ToString('o'); if (Ask 'Já faz 7 dias. Abrir a tela de limpeza?') { Show-Page 'cleanup' }
+    }
+})
+
+# Idiomas: português|english|русский
+$global:LangFile = Join-Path $global:AppData 'idioma.txt'
+$global:Lang = Get-Content -LiteralPath $global:LangFile -ErrorAction SilentlyContinue
+if (-not $global:Lang) { $global:Lang = (Get-UICulture).TwoLetterISOLanguageName }
+if ($global:Lang -notin 'pt', 'en', 'ru') { $global:Lang = 'en' }
+$table = @'
+Início|Home|Главная
+Runtimes|Runtimes|Компоненты
+Essenciais|Essentials|Основное
+Limpeza|Cleanup|Очистка
+Otimização|Optimize|Оптимизация
+Monitor|Monitor|Монитор
+Jogos|Games|Игры
+Ferramentas|Tools|Инструменты
+Buscar|Search|Поиск
+O que você quer fazer agora?|What do you want to do?|Что вы хотите сделать?
+Instalar runtimes|Install runtimes|Установить компоненты
+Limpar o PC|Clean the PC|Очистить ПК
+Otimizar o Windows|Optimize Windows|Оптимизировать Windows
+Processador em uso|CPU usage|Загрузка ЦП
+Memória em uso|Memory usage|Память
+Disco do sistema|System disk|Системный диск
+Discos do PC|Drives|Диски
+Placas de vídeo|Graphics cards|Видеокарты
+Abrir disco|Open drive|Открыть диск
+1. Escolha a pasta do jogo.  2. Instale só o que ele pedir.|1. Pick the game folder.  2. Install only what it needs.|1. Выберите папку игры.  2. Установите только нужное.
+Escolher pasta|Choose folder|Выбрать папку
+Verificar instalados|Check installed|Проверить
+Abrir backups|Open backups|Резервные копии
+Instalar ou reparar|Install or repair|Установить или восстановить
+Todos|All|Все
+Baixar|Download|Скачать
+Abrir|Open|Открыть
+Analisar|Analyze|Анализ
+Limpar|Clean|Очистить
+Analisar tudo|Analyze all|Анализировать всё
+Esvaziar Lixeira|Empty Recycle Bin|Очистить корзину
+Ativar|Enable|Включить
+Desfazer|Undo|Отменить
+Voltar|Back|Назад
+Fechar|Close|Закрыть
+Restaurar|Restore|Восстановить
+Verificar|Check|Проверить
+Copiar|Copy|Копировать
+Exportar|Export|Экспорт
+Atualizar|Refresh|Обновить
+Desligar|Turn off|Выключить
+Desinstalar|Uninstall|Удалить
+Inicialização|Startup|Автозагрузка
+Restos|Leftovers|Остатки
+Mapa do disco|Disk map|Карта диска
+Organizar Downloads|Sort Downloads|Сортировать загрузки
+Listar|List|Список
+Atualizar um|Update one|Обновить одну
+Ler|Read|Считать
+Testar|Test|Тест
+Tudo|All|Всё
+Gráficos|Graphs|Графики
+Hardware|Hardware|Оборудование
+Sistema|System|Система
+Painel flutuante|Floating panel|Плавающая панель
+Modo jogo|Game mode|Игровой режим
+Discos e arquivos|Disks and files|Диски и файлы
+Programas|Programs|Программы
+Atualizar programas|Update programs|Обновление программ
+Temperaturas|Temperatures|Температуры
+Assistente|Wizard|Помощник
+Arquivos duplicados|Duplicate files|Дубликаты файлов
+Tema de cores|Color theme|Цветовая тема
+Idioma|Language|Язык
+Ponto de restauração|Restore point|Точка восстановления
+Criar ponto|Create point|Создать точку
+Histórico|History|История
+Arquivos grandes e antigos|Large old files|Большие старые файлы
+Velocidade do disco|Disk speed|Скорость диска
+Drivers com problema|Faulty drivers|Проблемные драйверы
+Instalar programas|Install programs|Установка программ
+Restaurar DLLs originais|Restore original DLLs|Вернуть исходные DLL
+Versões novas|New versions|Новые версии
+Drivers de vídeo|Video drivers|Видеодрайверы
+Usar nos runtimes|Use in runtimes|Использовать
+Limpar shaders|Clear shaders|Очистить шейдеры
+Rede|Network|Сеть
+Temperatura e uso da GPU|GPU temperature and load|Температура и загрузка GPU
+Programas que mais usam memória|Top memory users|Больше всего памяти
+Saúde dos discos|Disk health|Состояние дисков
+Ficha do PC|PC specs|Характеристики ПК
+MAIS QUADROS, CAMARADA|MORE FRAMES, COMRADE|БОЛЬШЕ КАДРОВ, ТОВАРИЩ
+BASE FORTE, PC FORTE|STRONG BASE, STRONG PC|КРЕПКАЯ ОСНОВА — МОЩНЫЙ ПК
+ORDEM NO DISCO|ORDER ON THE DISK|ПОРЯДОК НА ДИСКЕ
+FORÇA TOTAL|FULL POWER|ПОЛНАЯ МОЩНОСТЬ
+VIGILÂNCIA DA MÁQUINA|MACHINE WATCH|НАДЗОР ЗА МАШИНОЙ
+HORA DO JOGO|GAME TIME|ВРЕМЯ ИГРАТЬ
+A OFICINA|THE WORKSHOP|МАСТЕРСКАЯ
+Pronto.|Ready.|Готово.
+'@
+$global:Words = @{}
+if ($global:Lang -ne 'pt') {
+    $col = if ($global:Lang -eq 'en') { 1 } else { 2 }
+    foreach ($line in $table -split "`n") { $f = $line.Trim() -split '\|'; if ($f.Count -eq 3) { $global:Words[$f[0]] = $f[$col] } }
+}
+function global:Tr([string]$s) { if ($s -and $global:Words.ContainsKey($s)) { $global:Words[$s] } else { $s } }
+$global:Text8 = ${function:New-Text}
+function global:New-Text {
+    param($Parent, [string]$Text, [int]$Size = 14, [string]$Color = '#F5EFE6', [string]$Margin = '0,0,0,6')
+    & $global:Text8 $Parent (Tr $Text) $Size $Color $Margin
+}
+$global:Btn8 = ${function:New-Btn}
+function global:New-Btn {
+    param($Parent, [string]$Text, [scriptblock]$Action, [string]$Color)
+    $b = & $global:Btn8 @PSBoundParameters
+    $b.Content = Tr $Text; return $b
+}
+# o título original fica no Tag, para os filtros funcionarem em qualquer idioma
+$global:Tile8 = ${function:New-Tile}
+function global:New-Tile {
+    param($Parent, [string]$Title, [string]$Tag, [string]$Desc, [object[]]$Buttons, [int]$Width = 370)
+    $stack = & $global:Tile8 $Parent $Title $Tag $Desc $Buttons $Width
+    $stack.Parent.Tag = $Title; return $stack
+}
+$global:Status8 = ${function:Set-UiStatus}
+function global:Set-UiStatus {
+    param([string]$Text, [int]$Percent = -1)
+    & $global:Status8 $Text $Percent
+    $global:StatusLabel.Text = Tr $Text
+}
+$global:Status = $global:StatusLabel; $global:Status.Text = Tr $global:Status.Text
+foreach ($b in $global:Nav.Children) { $label = $b.Content.Children[1]; $label.Text = Tr $label.Text; $b.ToolTip = $label.Text }
+foreach ($child in $global:Side.Children) { if ($child -is [Windows.Controls.TextBlock]) { $child.Text = Tr $child.Text } }
+$global:ToolsLang = ${function:Show-ToolsView}
+function global:Show-ToolsView {
+    $wrap = New-Wrap
+    [void](New-Tile $wrap 'Idioma' 'Português / English / Русский' '' @(foreach ($l in @(@('Português','pt'), @('English','en'), @('Русский','ru'))) {
+        $code = $l[1]
+        @{T=$l[0]; A={ Set-Content -LiteralPath $global:LangFile $code; [void][Windows.MessageBox]::Show('Reabra o app. / Restart the app. / Перезапустите приложение.', 'CEBEP') }.GetNewClosure()} }))
+    & $global:ToolsLang
+}
+
+# Fagulhas subindo ao fundo
+$sky = $Win.FindName('Sky'); $rnd = New-Object Random
+if ($global:Motion) {
+    foreach ($i in 1..30) {
+        $dot = New-Object Windows.Shapes.Ellipse
+        $dot.Width = $dot.Height = $rnd.Next(3, 8); $dot.Fill = (Col '#E2B45C'); $dot.Opacity = 0.45
+        [Windows.Controls.Canvas]::SetLeft($dot, $rnd.Next(0, 1900))
+        [void]$sky.Children.Add($dot)
+        Start-Anim $dot ([Windows.Controls.Canvas]::TopProperty) 1100 -20 ($rnd.Next(9, 22)) -Loop -Delay ($rnd.Next(0, 9))
+        [Windows.Controls.Canvas]::SetTop($dot, 1100)
+    }
+}
+
+try { $global:Cpu = New-Object Diagnostics.PerformanceCounter('Processor', '% Processor Time', '_Total') } catch {}
+$global:Tick = 0
+$global:Clock = New-Object Windows.Threading.DispatcherTimer
+$global:Clock.Interval = [TimeSpan]::FromMilliseconds(40)
+$global:Clock.Add_Tick({
+    if (++$global:Tick % 40 -eq 0) { Update-Goals }
+    foreach ($g in $global:Gauges) {
+        $g.Now += ($g.Goal - $g.Now) * $(if ($global:Motion) { 0.09 } else { 1 })
+        $dash = New-Object Windows.Media.DoubleCollection
+        $dash.Add([Math]::Max(0, $g.Now) / 100 * 35.8); $dash.Add(100)
+        $g.Ring.StrokeDashArray = $dash
+        $g.Text.Text = '{0:N0}%' -f $g.Now
+    }
+})
+
+# Barra de título preta (Windows 11; no Windows 10 usa o modo escuro)
+$Win.Icon = [Windows.Media.Imaging.BitmapFrame]::Create([Uri](Join-Path $PSScriptRoot 'assets\icon.ico'))
+$Win.Add_SourceInitialized({
+    try {
+        Add-Type -Namespace Cebep -Name Dwm -MemberDefinition '[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int size);'
+        $handle = (New-Object Windows.Interop.WindowInteropHelper($global:Win)).Handle
+        foreach ($pair in @(@(20, 1), @(35, 0), @(36, 0xFFFFFF))) {
+            $v = [int]$pair[1]
+            [void][Cebep.Dwm]::DwmSetWindowAttribute($handle, $pair[0], [ref]$v, 4)
+        }
+    } catch {}
+})
+$Win.Add_StateChanged({ if ($global:Win.WindowState -eq 'Minimized') { $global:Win.Hide() } })
+$Win.Add_Closing({ param($s, $e)
+    if ($global:IsBusy) {
+        if ([Windows.MessageBox]::Show('Há um download em andamento. Sair?', 'CEBEP', 'YesNo') -ne 'Yes') { $e.Cancel = $true } else { $global:CancelOperation = $true }
+    }
+})
+$Win.Dispatcher.Add_UnhandledException({ param($s, $e) $e.Handled = $true; [void][Windows.MessageBox]::Show($e.Exception.Message, 'CEBEP') })
+try { Show-Page 'home'; $global:Clock.Start(); $global:Win.Add_Closed({ [Windows.Threading.Dispatcher]::CurrentDispatcher.InvokeShutdown() }); $global:Win.Show(); [Windows.Threading.Dispatcher]::Run() }
+catch { [void][Windows.MessageBox]::Show(($_.Exception.Message + "`r`n" + $_.InvocationInfo.PositionMessage), 'CEBEP') }
+finally { $global:Clock.Stop(); $global:Tray.Visible = $false; $global:Tray.Dispose() }
