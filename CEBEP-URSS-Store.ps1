@@ -4,8 +4,13 @@
 # Binaries are downloaded on demand, SHA-256 checked, and installed only to a user-selected folder.
 
 $ErrorActionPreference = 'Stop'
+# identidade própria na barra de tarefas (antes de abrir qualquer janela)
+try {
+    Add-Type -Namespace Cebep -Name Shell -MemberDefinition '[DllImport("shell32.dll", CharSet=CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string id);'
+    [void][Cebep.Shell]::SetCurrentProcessExplicitAppUserModelID('CEBEP.URSSStore')
+} catch {}
 # ---- Atualização assinada (preenchida por assinar.ps1) ----
-$global:AppBuild = 102
+$global:AppBuild = 108
 # Login: cole a Chave de API da Web do Firebase (vazio = login desligado)
 $global:FirebaseKey = 'AIzaSyC3FBvHX2XNk8pYk71qEqiuNe55kUjIviE'
 $global:FirebaseDb = 'https://cebep-urss-store-default-rtdb.firebaseio.com'
@@ -50,7 +55,7 @@ try {
 [System.Windows.Forms.Application]::EnableVisualStyles()
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$global:AppVersion = '1.1.1'
+$global:AppVersion = '1.3.1'
 $global:AppData = Join-Path $env:LOCALAPPDATA 'CEBEP\URSS Store'
 $global:TempRoot = Join-Path $env:TEMP 'CEBEP-URSS-Store'
 New-Item -ItemType Directory -Path $global:AppData -Force | Out-Null
@@ -625,12 +630,19 @@ $raw = @'
       <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#F5EFE6"/></Trigger>
      </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
   </Style>
+  <Style TargetType="ScrollBar">
+   <Setter Property="Width" Value="8"/><Setter Property="MinWidth" Value="8"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+    <Track x:Name="PART_Track" IsDirectionReversed="True">
+     <Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="#80E2B45C" CornerRadius="4"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+    </Track></ControlTemplate></Setter.Value></Setter>
+  </Style>
  </Window.Resources>
  <Grid>
   <Canvas x:Name="Sky" IsHitTestVisible="False" ClipToBounds="True"/>
   <DockPanel>
    <Border DockPanel.Dock="Left" Width="196" Background="#E61D0B0F" BorderBrush="#B3132B" BorderThickness="0,0,3,0" Padding="12,16">
-    <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel><TextBlock Text="★ CEBEP" FontSize="28" FontWeight="Bold" Foreground="#E2B45C" Margin="4,0,0,12"/>
+    <ScrollViewer VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled"><StackPanel><TextBlock Text="★ CEBEP" FontSize="28" FontWeight="Bold" Foreground="#E2B45C" Margin="4,0,0,12"/>
      <TextBlock Text="Buscar" Foreground="#C9B8AE" Margin="0,0,0,4"/><TextBox x:Name="Search" Padding="6" Margin="0,0,0,12"/>
      <StackPanel x:Name="Nav"/></StackPanel></ScrollViewer></Border>
    <StackPanel DockPanel.Dock="Bottom" Margin="24,8"><TextBlock x:Name="Status" Text="Pronto." Foreground="#C9B8AE"/>
@@ -1480,7 +1492,7 @@ $mark = New-Object Windows.Controls.Border; $mark.Width = 5; $mark.Height = 38; 
 $global:MarkMove = New-Object Windows.Media.TranslateTransform; $global:MarkY = 0; $mark.RenderTransform = $global:MarkMove
 $global:Side.Children.Insert($global:Side.Children.IndexOf($global:Nav), $mark)
 # 31: emblema próprio (engrenagem e estrela)
-$logo = [Windows.Markup.XamlReader]::Parse('<Viewbox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Height="72" Margin="0,0,0,8"><Grid Width="80" Height="80"><Ellipse Stroke="#E2B45C" StrokeThickness="7" StrokeDashArray="1.3,0.9"/><Ellipse Margin="8" Fill="#B3132B"/><Path Fill="#F5EFE6" Data="M40,18 L45,33 L61,33 L48,43 L53,58 L40,49 L27,58 L32,43 L19,33 L35,33 Z"/></Grid></Viewbox>')
+$logo = [Windows.Markup.XamlReader]::Parse('<Viewbox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Height="52" Margin="0,0,0,2"><Grid Width="80" Height="80"><Ellipse Stroke="#E2B45C" StrokeThickness="7" StrokeDashArray="1.3,0.9"/><Ellipse Margin="8" Fill="#B3132B"/><Path Fill="#F5EFE6" Data="M40,18 L45,33 L61,33 L48,43 L53,58 L40,49 L27,58 L32,43 L19,33 L35,33 Z"/></Grid></Viewbox>')
 $global:Side.Children.Insert(1, $logo)
 # 37: ícones próprios do menu
 $icons = @{ home='M2,11 L12,2 L22,11 M5,10 V21 H19 V10'; runtimes='M12,3 V16 M6,10 L12,16 L18,10 M4,21 H20'; windows='M3,3 H10 V10 H3 Z M14,3 H21 V10 H14 Z M3,14 H10 V21 H3 Z M14,14 H21 V21 H14 Z'; cleanup='M4,6 H20 M9,6 V3 H15 V6 M6,6 L7,21 H17 L18,6'; optimize='M13,2 L4,14 H11 L10,22 L20,9 H13 Z'; monitor='M2,13 H7 L10,4 L14,20 L17,13 H22'; games='M7,7 H17 L22,18 L18,19 L15,15 H9 L6,19 L2,18 Z'; tools='M4,20 L13,11 M13,11 C11,5 16,2 20,4 L16,8 L17,11 L20,11 L22,7 C23,13 17,15 13,11' }
@@ -1490,6 +1502,7 @@ foreach ($b in $global:Nav.Children) {
     $path.Margin = '0,0,10,0'; $path.RenderTransform = $old.RenderTransform; $path.RenderTransformOrigin = '0.5,0.5'
     $b.Content.Children.RemoveAt(0); $b.Content.Children.Insert(0, $path)
 }
+foreach ($b in $global:Nav.Children) { $b.Padding = '14,5'; $b.Margin = '0,0,0,3' }
 # 36: textura de papel
 $grain = New-Object Windows.Media.DrawingGroup; $rnd = New-Object Random 7
 foreach ($i in 1..90) { $grain.Children.Add((New-Object Windows.Media.GeometryDrawing([Windows.Media.Brushes]::White, $null, (New-Object Windows.Media.RectangleGeometry((New-Object Windows.Rect($rnd.Next(96), $rnd.Next(96), 1, 1))))))) }
@@ -1752,7 +1765,7 @@ $global:Clock.Add_Tick({
 })
 
 # Barra de título preta (Windows 11; no Windows 10 usa o modo escuro)
-$Win.Icon = [Windows.Media.Imaging.BitmapFrame]::Create([Uri](Join-Path $PSScriptRoot 'assets\icon.ico'))
+$Win.Icon = [Windows.Media.Imaging.BitmapFrame]::Create([Uri](Join-Path $PSScriptRoot 'assets\icon.ico'), [Windows.Media.Imaging.BitmapCreateOptions]::None, [Windows.Media.Imaging.BitmapCacheOption]::OnLoad)
 $Win.Add_SourceInitialized({
     try {
         Add-Type -Namespace Cebep -Name Dwm -MemberDefinition '[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int size);'
@@ -1778,26 +1791,85 @@ function global:Invoke-Fire([string]$Method, [string]$Url, $Body) {
     Invoke-RestMethod @call
 }
 function global:Invoke-Account([string]$Action, $Body) { Invoke-Fire 'Post' "https://identitytoolkit.googleapis.com/v1/accounts:$($Action)?key=$global:FirebaseKey" $Body }
-function global:Invoke-Db([string]$Method, [string]$Path, $Body) { Invoke-Fire $Method "$global:FirebaseDb/$Path.json?auth=$($global:Session.idToken)" $Body }
+function global:Invoke-Db([string]$Method, [string]$Path, $Body) {
+    $result = Invoke-Fire $Method "$global:FirebaseDb/$Path.json?auth=$($global:Session.idToken)" $Body
+    if ($result -is [string] -and $result.Trim() -eq 'null') { return $null }
+    return $result
+}
 
+function global:Get-FireError($Problem) {
+    $body = "$($Problem.ErrorDetails.Message)"
+    if (-not $body) { try { $stream = $Problem.Exception.Response.GetResponseStream(); $stream.Position = 0; $body = (New-Object IO.StreamReader($stream)).ReadToEnd() } catch {} }
+    $code = [regex]::Match($body, '"message"\s*:\s*"([^"]+)"').Groups[1].Value
+    switch -Regex ($code) {
+        'OPERATION_NOT_ALLOWED|CONFIGURATION_NOT_FOUND|PASSWORD_LOGIN_DISABLED' { return 'Ative o login por E-mail/senha no Firebase (Authentication > Método de login).' }
+        'EMAIL_EXISTS' { return 'Este e-mail já tem conta. Use Entrar ou Esqueci a senha.' }
+        'INVALID_LOGIN_CREDENTIALS|INVALID_PASSWORD|EMAIL_NOT_FOUND' { return 'E-mail ou senha incorretos.' }
+        'INVALID_EMAIL' { return 'E-mail inválido.' }
+        'WEAK_PASSWORD|PASSWORD_DOES_NOT_MEET' { return 'Senha fraca para as regras do Firebase. Use uma maior, com números e símbolos.' }
+        'TOO_MANY_ATTEMPTS' { return 'Muitas tentativas. Aguarde alguns minutos.' }
+    }
+    if ($code) { return "Firebase: $code" }
+    return $Problem.Exception.Message
+}
 function global:Register-User([string]$Email, [string]$Name, [string]$Password) {
     if ($Name -notmatch '^[A-Za-z0-9_]{3,20}$') { throw 'Username: 3 a 20 letras, números ou _.' }
     if ($Password.Length -lt 8) { throw 'A senha precisa de pelo menos 8 caracteres.' }
     $Email = $Email.ToLowerInvariant()
-    $global:Session = Invoke-Account 'signUp' @{ email = $Email; password = $Password; returnSecureToken = $true }
-    try { Invoke-Db 'Put' "usernames/$($Name.ToLower())" $global:Session.localId | Out-Null }
-    catch { Invoke-Account 'delete' @{ idToken = $global:Session.idToken } | Out-Null; throw 'Esse username já está em uso.' }
-    Invoke-Db 'Put' "users/$($global:Session.localId)" @{ username = $Name; email = $Email } | Out-Null
+    $login = @{ email = $Email; password = $Password; returnSecureToken = $true }
+    $fresh = $true
+    try { $global:Session = Invoke-Account 'signUp' $login }
+    catch {
+        $reason = Get-FireError $_
+        if ($reason -notmatch 'já tem conta') { throw $reason }
+        # conta criada pela metade numa tentativa anterior: completa o cadastro
+        try { $global:Session = Invoke-Account 'signInWithPassword' $login } catch { throw $reason }
+        if (Invoke-Db 'Get' "users/$($global:Session.localId)") { return }
+        $fresh = $false
+    }
+    try { Invoke-Db 'Put' "usernames/$($Name.ToLower())" $global:Session.localId | Out-Null } catch {}
+    try { Invoke-Db 'Put' "users/$($global:Session.localId)" @{ username = $Name; email = $Email } | Out-Null }
+    catch {
+        if ($fresh) { Invoke-Account 'delete' @{ idToken = $global:Session.idToken } | Out-Null }
+        throw 'Username em uso, ou as regras do banco não foram publicadas.'
+    }
 }
 function global:Test-Access {
     $id = $global:Session.localId
     $global:IsAdmin = (Invoke-Db 'Get' "admins/$id") -eq $true
-    if ($global:IsAdmin) { return $true }
+    if ($global:IsAdmin) { $global:Until = 'vitalicio'; return $true }
     $until = Invoke-Db 'Get' "access/$id"
+    $global:Until = "$until"
     if ("$until" -eq 'vitalicio') { return $true }
     return ([int64]$until -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
 }
+# ---- Login memorizado (criptografado pelo Windows para este usuário) ----
+function global:Protect-Text([string]$Text) { if ($Text) { ConvertTo-SecureString $Text -AsPlainText -Force | ConvertFrom-SecureString } }
+function global:Unprotect-Text([string]$Text) { if ($Text) { [Net.NetworkCredential]::new('', (ConvertTo-SecureString $Text)).Password } }
+# muda quando o PC é desligado, reiniciado ou o usuário sai do Windows
+function global:Get-WindowsSession {
+    $me = (Get-Process -Id $PID).SessionId
+    "$((Get-Process explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $me } | Sort-Object StartTime | Select-Object -First 1).StartTime.Ticks)"
+}
+function global:Get-SavedLogin { try { Get-Content -Raw -LiteralPath (Join-Path $global:AppData 'login.json') | ConvertFrom-Json } catch {} }
+function global:Save-Login([string]$Email, [string]$Password, [bool]$Remember) {
+    try {
+        $data = @{ email = $Email; pass = $(if ($Remember) { Protect-Text $Password }); token = (Protect-Text $global:Session.refreshToken); windows = (Get-WindowsSession) }
+        New-Item -ItemType Directory $global:AppData -Force | Out-Null
+        $data | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $global:AppData 'login.json') -Encoding UTF8
+    } catch {}
+}
+function global:Restore-Session {
+    try {
+        $saved = Get-SavedLogin
+        if (-not $saved.token -or $saved.windows -ne (Get-WindowsSession)) { return $false }
+        $r = Invoke-RestMethod -Method Post -TimeoutSec 20 -Uri "https://securetoken.googleapis.com/v1/token?key=$global:FirebaseKey" -Body @{ grant_type = 'refresh_token'; refresh_token = (Unprotect-Text $saved.token) }
+        $global:Session = @{ idToken = $r.id_token; localId = $r.user_id; refreshToken = $r.refresh_token }
+        return [bool](Test-Access)
+    } catch { return $false }
+}
 function global:Show-Login {
+    if (Restore-Session) { return $true }
     [xml]$x = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="CEBEP | Entrar" Width="380" SizeToContent="Height" ResizeMode="NoResize" WindowStartupLocation="CenterScreen" Background="#14080B" FontFamily="Bahnschrift, Segoe UI" FontSize="14">
  <Window.Resources><Style TargetType="TextBlock"><Setter Property="Foreground" Value="#F5EFE6"/><Setter Property="Margin" Value="0,10,0,4"/><Setter Property="TextWrapping" Value="Wrap"/></Style><Style TargetType="Button"><Setter Property="Padding" Value="10,8"/><Setter Property="Margin" Value="0,10,0,0"/></Style></Window.Resources>
@@ -1806,21 +1878,25 @@ function global:Show-Login {
   <TextBlock Text="E-mail"/><TextBox x:Name="Email" Padding="6"/>
   <TextBlock Text="Username (só para criar conta)"/><TextBox x:Name="Name" Padding="6"/>
   <TextBlock Text="Senha"/><PasswordBox x:Name="Pass" Padding="6"/>
+  <CheckBox x:Name="Keep" Content="Lembrar e-mail e senha neste PC" Foreground="#F5EFE6" Margin="0,12,0,0" IsChecked="True"/>
   <Button x:Name="Enter" Content="Entrar" IsDefault="True"/><Button x:Name="Create" Content="Criar conta"/><Button x:Name="Reset" Content="Esqueci a senha"/>
   <TextBlock x:Name="Msg"/>
  </StackPanel>
 </Window>
 '@
     $ui = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $x))
-    $email = $ui.FindName('Email'); $name = $ui.FindName('Name'); $pass = $ui.FindName('Pass'); $msg = $ui.FindName('Msg')
+    $email = $ui.FindName('Email'); $name = $ui.FindName('Name'); $pass = $ui.FindName('Pass'); $ui.Icon = $global:Win.Icon
+    $msg = $ui.FindName('Msg'); $keep = $ui.FindName('Keep')
+    $saved = Get-SavedLogin
+    if ($saved) { $email.Text = $saved.email; try { $pass.Password = Unprotect-Text $saved.pass } catch {} }
     $finish = {
-        if (Test-Access) { $ui.DialogResult = $true }
+        if (Test-Access) { Save-Login $email.Text.Trim() $pass.Password ([bool]$keep.IsChecked); $ui.DialogResult = $true }
         else { $msg.Text = 'Conta criada, mas sem acesso liberado. Peça a um administrador e entre de novo.' }
     }.GetNewClosure()
     $ui.FindName('Enter').Add_Click({ try {
         $global:Session = Invoke-Account 'signInWithPassword' @{ email = $email.Text.Trim(); password = $pass.Password; returnSecureToken = $true }
-        & $finish } catch { $msg.Text = "Não foi possível entrar. $($_.ErrorDetails.Message -replace '(?s).*?"message":\s*"([^"]+)".*', '$1')" } }.GetNewClosure())
-    $ui.FindName('Create').Add_Click({ try { Register-User $email.Text.Trim() $name.Text.Trim() $pass.Password; & $finish } catch { $msg.Text = $_.Exception.Message } }.GetNewClosure())
+        & $finish } catch { $msg.Text = Get-FireError $_ } }.GetNewClosure())
+    $ui.FindName('Create').Add_Click({ try { Register-User $email.Text.Trim() $name.Text.Trim() $pass.Password; & $finish } catch { $msg.Text = Get-FireError $_ } }.GetNewClosure())
     $ui.FindName('Reset').Add_Click({ try { Invoke-Account 'sendOobCode' @{ requestType = 'PASSWORD_RESET'; email = $email.Text.Trim() } | Out-Null; $msg.Text = 'Se o e-mail existir, o link foi enviado.' } catch { $msg.Text = 'Informe um e-mail válido.' } }.GetNewClosure())
     return ($ui.ShowDialog() -eq $true)
 }
@@ -1849,9 +1925,44 @@ function global:Show-Page {
     & $global:PageAuth $Page
     if ($Page -eq 'admin') { Show-AdminView }
 }
+# ---- Tempo de acesso, em RGB, abaixo do nome ----
+function global:Get-AccessText([string]$Until, [long]$Now) {
+    if ($Until -eq 'vitalicio') { return "ACESSO`nVITALÍCIO" }
+    $left = [TimeSpan]::FromMilliseconds([Math]::Max([long]0, [long]$Until - $Now))
+    if ($left.TotalMinutes -lt 1) { return "ACESSO`nEXPIRADO" }
+    if ($left.TotalDays -ge 1) { return "ACESSO`n$($left.Days) d $($left.Hours) h" }
+    return "ACESSO`n$($left.Hours) h $($left.Minutes) min"
+}
+function global:Show-AccessBadge {
+    $rainbow = New-Object Windows.Media.LinearGradientBrush
+    $rainbow.StartPoint = '0,0'; $rainbow.EndPoint = '1,0'; $rainbow.SpreadMethod = 'Repeat'
+    $i = 0
+    foreach ($hex in '#FF2D55', '#FFCC00', '#34E36F', '#00D5FF', '#B45CFF', '#FF2D55') {
+        $rainbow.GradientStops.Add((New-Object Windows.Media.GradientStop([Windows.Media.ColorConverter]::ConvertFromString($hex), ($i / 5)))); $i++
+    }
+    $flow = New-Object Windows.Media.TranslateTransform; $rainbow.RelativeTransform = $flow
+    Start-Anim $flow ([Windows.Media.TranslateTransform]::XProperty) 0 1 3 -Loop
+    $label = New-Object Windows.Controls.TextBlock
+    $label.FontSize = 17; $label.FontWeight = 'Bold'; $label.TextAlignment = 'Center'; $label.Foreground = $rainbow
+    $label.Text = Get-AccessText $global:Until ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+    $box = New-Object Windows.Controls.Border
+    $box.Background = '#E6000000'; $box.BorderBrush = $rainbow; $box.BorderThickness = '2'; $box.CornerRadius = '6'; $box.Padding = '6'; $box.Margin = '0,4,0,12'
+    $box.Child = $label
+    $title = $global:Side.Children | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text -match 'CEBEP' } | Select-Object -First 1
+    $global:Side.Children.Insert($global:Side.Children.IndexOf($title) + 1, $box)
+    $global:BadgeTimer = New-Object Windows.Threading.DispatcherTimer
+    $global:BadgeTimer.Interval = [TimeSpan]::FromSeconds(30)
+    $global:BadgeTimer.Add_Tick({ $label.Text = Get-AccessText $global:Until ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) }.GetNewClosure())
+    $global:BadgeTimer.Start()
+}
 $global:IsAdmin = $false
 if ($global:FirebaseKey) {
     if (-not (Show-Login)) { $global:Tray.Visible = $false; $global:Tray.Dispose(); return }
+    Show-AccessBadge
+    [void](New-Btn $global:Side 'Sair da conta' {
+        Remove-Item -LiteralPath (Join-Path $global:AppData 'login.json') -Force -ErrorAction SilentlyContinue
+        $global:Win.Close()
+    })
     if ($global:IsAdmin) {
         $row = New-Object Windows.Controls.StackPanel; $row.Orientation = 'Horizontal'
         $mark = New-Object Windows.Controls.TextBlock; $mark.Text = [string][char]0x2605; $mark.FontSize = 20; $mark.Width = 24; $mark.Margin = '0,0,10,0'; $mark.Foreground = (Col '#E2B45C')
