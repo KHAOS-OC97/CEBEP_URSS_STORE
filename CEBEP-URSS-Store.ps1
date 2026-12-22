@@ -10,12 +10,12 @@ try {
     [void][Cebep.Shell]::SetCurrentProcessExplicitAppUserModelID('CEBEP.URSSStore')
 } catch {}
 # ---- Atualização assinada (preenchida por assinar.ps1) ----
-$global:AppBuild = 108
+$global:AppBuild = 109
 # Login: cole a Chave de API da Web do Firebase (vazio = login desligado)
 $global:FirebaseKey = 'AIzaSyC3FBvHX2XNk8pYk71qEqiuNe55kUjIviE'
 $global:FirebaseDb = 'https://cebep-urss-store-default-rtdb.firebaseio.com'
-$global:UpdateRepo = ''
-$global:UpdateKey = ''
+$global:UpdateRepo = 'KHAOS-OC97/CEBEP_releases'
+$global:UpdateKey = '<RSAKeyValue><Modulus>oSSaLlKO1wew4ttR3hEicqGneuFgaUJPHAB0DbzOgrndCZx9i98fDR/oKItwWTr3huvGOeY/H8qe9adk2m/EmK38JXr4JPShyXRtsjH4DgF7M4r/f+G5UBVCpIi1ho2my6G3adk3CPHWSmQdRzxENqGd+2xcZ3ImMDlXaJktNiEB4TpSRg9Okry7RtLQmwazjQDi5T35+wO+sq0DpkLv8lJei0Og/zWLHnq69IyjLj/XJCLTFQI3mJWJ1pGWV187JBbV251ovcsm6NhFrShN+QsRWK/++Hz14VLDRJZd7dviJtpc4RhRUelI1W1OWNSYt44I08tfMwbMPzZ992eNOEAINwpO4aceNW8xTGbgSNF3/6fN0/dEX8RSAiWoLr2pb8PJRMkbg8GOpiZAzgOwoPgSqFnq/LRp3NxyfkBCda7+EcQjB0qfFp9XDhxFhqKYq27ZCteDFvlHTOZAgOFoI3NTAov3m4cj+0QZkbZ6pXnfCzN3ra/xnClRJUlT1a8h</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>'
 $global:UpdateDir = Join-Path "$env:LOCALAPPDATA" 'CEBEP-URSS-Store-update'
 function global:Test-Update([byte[]]$Manifest, [byte[]]$Signature, [byte[]]$Code) {
     if (-not $global:UpdateKey) { throw 'Atualização não configurada.' }
@@ -55,7 +55,7 @@ try {
 [System.Windows.Forms.Application]::EnableVisualStyles()
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$global:AppVersion = '1.3.1'
+$global:AppVersion = '1.4.0'
 $global:AppData = Join-Path $env:LOCALAPPDATA 'CEBEP\URSS Store'
 $global:TempRoot = Join-Path $env:TEMP 'CEBEP-URSS-Store'
 New-Item -ItemType Directory -Path $global:AppData -Force | Out-Null
@@ -1948,6 +1948,7 @@ function global:Show-AccessBadge {
     $box = New-Object Windows.Controls.Border
     $box.Background = '#E6000000'; $box.BorderBrush = $rainbow; $box.BorderThickness = '2'; $box.CornerRadius = '6'; $box.Padding = '6'; $box.Margin = '0,4,0,12'
     $box.Child = $label
+    $global:Badge = $box
     $title = $global:Side.Children | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text -match 'CEBEP' } | Select-Object -First 1
     $global:Side.Children.Insert($global:Side.Children.IndexOf($title) + 1, $box)
     $global:BadgeTimer = New-Object Windows.Threading.DispatcherTimer
@@ -1972,6 +1973,46 @@ if ($global:FirebaseKey) {
         $adm.Content = $row; $adm.Tag = 'admin'; $adm.Margin = '0,0,0,6'; $adm.HorizontalContentAlignment = 'Left'
     }
 }
+# ---- Aviso de atualização abaixo do acesso ----
+function global:Show-UpdateBox([string]$Text, [string]$Color, [bool]$Restart) {
+    $stack = New-Object Windows.Controls.StackPanel
+    $t = New-Object Windows.Controls.TextBlock; $t.Text = $Text; $t.TextWrapping = 'Wrap'; $t.TextAlignment = 'Center'; $t.Foreground = '#FFFFFF'
+    [void]$stack.Children.Add($t)
+    if ($Restart) {
+        [void](New-Btn $stack 'Reiniciar agora' {
+            $start = Join-Path $PSScriptRoot 'CEBEP-URSS-Store.ps1'
+            Remove-Item Env:CEBEP_UPDATED -ErrorAction SilentlyContinue
+            Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -STA -File `"$start`""
+            $global:Win.Close()
+        })
+    }
+    $box = New-Object Windows.Controls.Border
+    $box.Background = '#E6000000'; $box.BorderBrush = $Color; $box.BorderThickness = '2'; $box.CornerRadius = '6'; $box.Padding = '8'; $box.Margin = '0,0,0,10'; $box.Child = $stack
+    $index = if ($global:Badge) { $global:Side.Children.IndexOf($global:Badge) + 1 } else { $global:Side.Children.IndexOf($global:Nav) }
+    $global:Side.Children.Insert($index, $box)
+    Start-Anim $box ([Windows.UIElement]::OpacityProperty) 0 1 0.8
+}
+function global:Find-Update {
+    $seen = Join-Path $global:AppData 'build.txt'
+    $last = [int](Get-Content -LiteralPath $seen -ErrorAction SilentlyContinue)
+    if ($last -and $global:AppBuild -gt $last) { Show-UpdateBox "✔ App atualizado para a versão $global:AppVersion (build $global:AppBuild)" '#2E9E5B' $false }
+    try { New-Item -ItemType Directory $global:AppData -Force | Out-Null; Set-Content -LiteralPath $seen $global:AppBuild } catch {}
+    if (-not $global:UpdateRepo -or -not $global:UpdateKey) { return }
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $temp = Join-Path $global:UpdateDir 'novo'
+        New-Item -ItemType Directory $temp -Force | Out-Null
+        $base = "https://github.com/$($global:UpdateRepo)/releases/latest/download"
+        Invoke-WebRequest "$base/manifest.json" -OutFile "$temp\manifest.json" -UseBasicParsing -TimeoutSec 8
+        $info = Get-Content -Raw "$temp\manifest.json" | ConvertFrom-Json
+        if ([int]$info.build -le $global:AppBuild) { return }
+        foreach ($name in 'manifest.sig', 'app.ps1') { Invoke-WebRequest "$base/$name" -OutFile "$temp\$name" -UseBasicParsing -TimeoutSec 20 }
+        [void](Test-Update ([IO.File]::ReadAllBytes("$temp\manifest.json")) ([IO.File]::ReadAllBytes("$temp\manifest.sig")) ([IO.File]::ReadAllBytes("$temp\app.ps1")))
+        Copy-Item "$temp\*" $global:UpdateDir -Force
+        Show-UpdateBox "Nova versão $($info.version) (build $($info.build)) pronta!" '#FFCC00' $true
+    } catch {}
+}
+$Win.Add_ContentRendered({ Find-Update })
 try { Show-Page 'home'; $global:Clock.Start(); $global:Win.Add_Closed({ [Windows.Threading.Dispatcher]::CurrentDispatcher.InvokeShutdown() }); $global:Win.Show(); [Windows.Threading.Dispatcher]::Run() }
 catch { [void][Windows.MessageBox]::Show(($_.Exception.Message + "`r`n" + $_.InvocationInfo.PositionMessage), 'CEBEP') }
 finally { $global:Clock.Stop(); $global:Tray.Visible = $false; $global:Tray.Dispose() }
