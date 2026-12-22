@@ -2,3 +2,6 @@
 *.zip
 *.o
 __pycache__/
+release/
+*.dat
+atualizado.ps1

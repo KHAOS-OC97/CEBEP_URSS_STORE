@@ -4,6 +4,38 @@
 # Binaries are downloaded on demand, SHA-256 checked, and installed only to a user-selected folder.
 
 $ErrorActionPreference = 'Stop'
+# ---- Atualização assinada (preenchida por assinar.ps1) ----
+$global:AppBuild = 102
+# Login: cole a Chave de API da Web do Firebase (vazio = login desligado)
+$global:FirebaseKey = 'AIzaSyC3FBvHX2XNk8pYk71qEqiuNe55kUjIviE'
+$global:FirebaseDb = 'https://cebep-urss-store-default-rtdb.firebaseio.com'
+$global:UpdateRepo = ''
+$global:UpdateKey = ''
+$global:UpdateDir = Join-Path "$env:LOCALAPPDATA" 'CEBEP-URSS-Store-update'
+function global:Test-Update([byte[]]$Manifest, [byte[]]$Signature, [byte[]]$Code) {
+    if (-not $global:UpdateKey) { throw 'Atualização não configurada.' }
+    $rsa = New-Object Security.Cryptography.RSACryptoServiceProvider
+    $rsa.PersistKeyInCsp = $false
+    $rsa.FromXmlString($global:UpdateKey)
+    if (-not $rsa.VerifyData($Manifest, $Signature, [Security.Cryptography.HashAlgorithmName]::SHA512, [Security.Cryptography.RSASignaturePadding]::Pkcs1)) { throw 'Assinatura inválida.' }
+    $info = [Text.Encoding]::UTF8.GetString($Manifest) | ConvertFrom-Json
+    $sha = [Security.Cryptography.SHA512]::Create()
+    $hash = [BitConverter]::ToString($sha.ComputeHash($Code)).Replace('-', '')
+    if ($hash -ne $info.sha512) { throw 'SHA-512 não confere.' }
+    if ([int]$info.build -le $global:AppBuild) { throw 'Não há versão mais nova.' }
+    return [int]$info.build
+}
+if (-not $env:CEBEP_UPDATED -and $global:UpdateKey -and (Test-Path -LiteralPath $global:UpdateDir)) {
+    $run = $null
+    try {
+        $code = [IO.File]::ReadAllBytes((Join-Path $global:UpdateDir 'app.ps1'))
+        [void](Test-Update ([IO.File]::ReadAllBytes((Join-Path $global:UpdateDir 'manifest.json'))) ([IO.File]::ReadAllBytes((Join-Path $global:UpdateDir 'manifest.sig'))) $code)
+        $run = Join-Path $PSScriptRoot 'atualizado.ps1'
+        [IO.File]::WriteAllBytes($run, $code)
+    } catch { $run = $null }
+    if ($run) { $env:CEBEP_UPDATED = '1'; & $run; return }
+}
+
 
 try {
     Add-Type -AssemblyName System.Windows.Forms
@@ -18,7 +50,7 @@ try {
 [System.Windows.Forms.Application]::EnableVisualStyles()
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$global:AppVersion = '0.9.0'
+$global:AppVersion = '1.1.1'
 $global:AppData = Join-Path $env:LOCALAPPDATA 'CEBEP\URSS Store'
 $global:TempRoot = Join-Path $env:TEMP 'CEBEP-URSS-Store'
 New-Item -ItemType Directory -Path $global:AppData -Force | Out-Null
@@ -1636,6 +1668,61 @@ function global:Show-ToolsView {
     & $global:ToolsLang
 }
 
+# ---- Guardrails: onde o app pode gravar ou apagar ----
+function global:Test-Inside([string]$Path, [string]$Root) {
+    if (-not $Root) { return $false }
+    $sep = [IO.Path]::DirectorySeparatorChar
+    $p = [IO.Path]::GetFullPath($Path).TrimEnd($sep) + $sep
+    $r = [IO.Path]::GetFullPath($Root).TrimEnd($sep) + $sep
+    return $p.StartsWith($r, [StringComparison]::OrdinalIgnoreCase)
+}
+function global:Deny([string]$Reason) {
+    try { Add-Content -LiteralPath (Join-Path $global:AppData 'bloqueios.log') -Value "$(Get-Date -Format s)  $Reason" -Encoding UTF8 } catch {}
+    throw "Bloqueado por segurança: $Reason"
+}
+$global:SafeTarget = ${function:Test-SafeTarget}
+function global:Test-SafeTarget {
+    param([string]$Path)
+    $full = & $global:SafeTarget $Path
+    if ($full.StartsWith('\\')) { Deny "pasta de rede: $full" }
+    foreach ($folder in $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData, $env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA) {
+        if ($folder -and $full -eq $folder.TrimEnd('\')) { Deny "pasta ampla demais: $full" }
+    }
+    return $full
+}
+$global:ClearSafe = ${function:Clear-FolderContentsSafe}
+function global:Clear-FolderContentsSafe {
+    param([string]$Path, [ref]$DeletedFiles, [ref]$DeletedBytes, [ref]$Skipped)
+    $allowed = @(Get-CleanupTargets | ForEach-Object { $_.Path } | Where-Object { $_ })
+    $ok = $Path -match '[\\/]steamapps[\\/]shadercache[\\/]\d+([\\/]|$)' -and $Path -notmatch '\.\.'
+    foreach ($root in $allowed) { if (Test-Inside $Path $root) { $ok = $true } }
+    if (-not $ok) { Deny "limpeza fora da lista permitida: $Path" }
+    & $global:ClearSafe -Path $Path -DeletedFiles $DeletedFiles -DeletedBytes $DeletedBytes -Skipped $Skipped
+}
+
+# ---- Baixar atualização (TLS do Windows; só aceita conteúdo assinado) ----
+function global:Get-AppUpdate {
+    if (-not $global:UpdateRepo -or -not $global:UpdateKey) { Set-UiStatus 'Atualização ainda não configurada.'; return }
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $temp = Join-Path $global:UpdateDir 'novo'
+        New-Item -ItemType Directory $temp -Force | Out-Null
+        foreach ($name in 'manifest.json', 'manifest.sig', 'app.ps1') {
+            Set-UiStatus "Baixando $name..."
+            Invoke-WebRequest "https://github.com/$($global:UpdateRepo)/releases/latest/download/$name" -OutFile (Join-Path $temp $name) -UseBasicParsing -TimeoutSec 30
+        }
+        $build = Test-Update ([IO.File]::ReadAllBytes((Join-Path $temp 'manifest.json'))) ([IO.File]::ReadAllBytes((Join-Path $temp 'manifest.sig'))) ([IO.File]::ReadAllBytes((Join-Path $temp 'app.ps1')))
+        Copy-Item (Join-Path $temp '*') $global:UpdateDir -Force
+        Set-UiStatus "Atualização $build verificada e salva. Feche e abra o app."
+    } catch { Set-UiStatus $_.Exception.Message }
+}
+$global:ToolsSec = ${function:Show-ToolsView}
+function global:Show-ToolsView {
+    $wrap = New-Wrap
+    [void](New-Tile $wrap 'Atualizar o app' "Versão interna $global:AppBuild" 'Só instala pacotes com a assinatura do projeto.' @(@{T='Procurar atualização'; A={ Get-AppUpdate }}))
+    & $global:ToolsSec
+}
+
 # Fagulhas subindo ao fundo
 $sky = $Win.FindName('Sky'); $rnd = New-Object Random
 if ($global:Motion) {
@@ -1683,6 +1770,97 @@ $Win.Add_Closing({ param($s, $e)
     }
 })
 $Win.Dispatcher.Add_UnhandledException({ param($s, $e) $e.Handled = $true; [void][Windows.MessageBox]::Show($e.Exception.Message, 'CEBEP') })
+# ---- Login (Firebase Authentication + Realtime Database) ----
+function global:Invoke-Fire([string]$Method, [string]$Url, $Body) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $call = @{ Method = $Method; Uri = $Url; TimeoutSec = 20; ContentType = 'application/json; charset=utf-8' }
+    if ($null -ne $Body) { $call.Body = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $Body -Compress)) }
+    Invoke-RestMethod @call
+}
+function global:Invoke-Account([string]$Action, $Body) { Invoke-Fire 'Post' "https://identitytoolkit.googleapis.com/v1/accounts:$($Action)?key=$global:FirebaseKey" $Body }
+function global:Invoke-Db([string]$Method, [string]$Path, $Body) { Invoke-Fire $Method "$global:FirebaseDb/$Path.json?auth=$($global:Session.idToken)" $Body }
+
+function global:Register-User([string]$Email, [string]$Name, [string]$Password) {
+    if ($Name -notmatch '^[A-Za-z0-9_]{3,20}$') { throw 'Username: 3 a 20 letras, números ou _.' }
+    if ($Password.Length -lt 8) { throw 'A senha precisa de pelo menos 8 caracteres.' }
+    $Email = $Email.ToLowerInvariant()
+    $global:Session = Invoke-Account 'signUp' @{ email = $Email; password = $Password; returnSecureToken = $true }
+    try { Invoke-Db 'Put' "usernames/$($Name.ToLower())" $global:Session.localId | Out-Null }
+    catch { Invoke-Account 'delete' @{ idToken = $global:Session.idToken } | Out-Null; throw 'Esse username já está em uso.' }
+    Invoke-Db 'Put' "users/$($global:Session.localId)" @{ username = $Name; email = $Email } | Out-Null
+}
+function global:Test-Access {
+    $id = $global:Session.localId
+    $global:IsAdmin = (Invoke-Db 'Get' "admins/$id") -eq $true
+    if ($global:IsAdmin) { return $true }
+    $until = Invoke-Db 'Get' "access/$id"
+    if ("$until" -eq 'vitalicio') { return $true }
+    return ([int64]$until -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+}
+function global:Show-Login {
+    [xml]$x = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="CEBEP | Entrar" Width="380" SizeToContent="Height" ResizeMode="NoResize" WindowStartupLocation="CenterScreen" Background="#14080B" FontFamily="Bahnschrift, Segoe UI" FontSize="14">
+ <Window.Resources><Style TargetType="TextBlock"><Setter Property="Foreground" Value="#F5EFE6"/><Setter Property="Margin" Value="0,10,0,4"/><Setter Property="TextWrapping" Value="Wrap"/></Style><Style TargetType="Button"><Setter Property="Padding" Value="10,8"/><Setter Property="Margin" Value="0,10,0,0"/></Style></Window.Resources>
+ <StackPanel Margin="26">
+  <TextBlock Text="★ CEBEP" FontSize="30" Foreground="#E2B45C"/>
+  <TextBlock Text="E-mail"/><TextBox x:Name="Email" Padding="6"/>
+  <TextBlock Text="Username (só para criar conta)"/><TextBox x:Name="Name" Padding="6"/>
+  <TextBlock Text="Senha"/><PasswordBox x:Name="Pass" Padding="6"/>
+  <Button x:Name="Enter" Content="Entrar" IsDefault="True"/><Button x:Name="Create" Content="Criar conta"/><Button x:Name="Reset" Content="Esqueci a senha"/>
+  <TextBlock x:Name="Msg"/>
+ </StackPanel>
+</Window>
+'@
+    $ui = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $x))
+    $email = $ui.FindName('Email'); $name = $ui.FindName('Name'); $pass = $ui.FindName('Pass'); $msg = $ui.FindName('Msg')
+    $finish = {
+        if (Test-Access) { $ui.DialogResult = $true }
+        else { $msg.Text = 'Conta criada, mas sem acesso liberado. Peça a um administrador e entre de novo.' }
+    }.GetNewClosure()
+    $ui.FindName('Enter').Add_Click({ try {
+        $global:Session = Invoke-Account 'signInWithPassword' @{ email = $email.Text.Trim(); password = $pass.Password; returnSecureToken = $true }
+        & $finish } catch { $msg.Text = "Não foi possível entrar. $($_.ErrorDetails.Message -replace '(?s).*?"message":\s*"([^"]+)".*', '$1')" } }.GetNewClosure())
+    $ui.FindName('Create').Add_Click({ try { Register-User $email.Text.Trim() $name.Text.Trim() $pass.Password; & $finish } catch { $msg.Text = $_.Exception.Message } }.GetNewClosure())
+    $ui.FindName('Reset').Add_Click({ try { Invoke-Account 'sendOobCode' @{ requestType = 'PASSWORD_RESET'; email = $email.Text.Trim() } | Out-Null; $msg.Text = 'Se o e-mail existir, o link foi enviado.' } catch { $msg.Text = 'Informe um e-mail válido.' } }.GetNewClosure())
+    return ($ui.ShowDialog() -eq $true)
+}
+function global:Set-Access([string]$Id, $Value) {
+    try { Invoke-Db 'Put' "access/$Id" $Value | Out-Null; Show-Page 'admin' } catch { Set-UiStatus 'Não autorizado ou sessão expirada. Abra o app de novo.' }
+}
+function global:Show-AdminView {
+    [void](New-Text $global:Body 'Painel admin' 26)
+    $wrap = New-Wrap
+    try {
+        $users = Invoke-Db 'Get' 'users'; $access = Invoke-Db 'Get' 'access'
+        foreach ($u in $users.PSObject.Properties) {
+            $id = $u.Name; $until = "$($access.$id)"
+            $state = if ($until -eq 'vitalicio') { 'Vitalício' } elseif ($until -and [int64]$until -gt 0) { 'Até ' + [DateTimeOffset]::FromUnixTimeMilliseconds([int64]$until).LocalDateTime.ToString('dd/MM/yyyy') } else { 'Sem acesso' }
+            [void](New-Tile $wrap $u.Value.username $state $u.Value.email @(
+                @{T='30 dias'; A={ Set-Access $id ([DateTimeOffset]::UtcNow.AddDays(30).ToUnixTimeMilliseconds()) }.GetNewClosure()},
+                @{T='Vitalício'; A={ Set-Access $id 'vitalicio' }.GetNewClosure()},
+                @{T='Bloquear'; A={ Set-Access $id 0 }.GetNewClosure()}))
+        }
+    } catch { Set-UiStatus 'Não foi possível carregar os usuários.' }
+}
+$global:PageAuth = ${function:Show-Page}
+function global:Show-Page {
+    param([string]$Page)
+    if ($global:IsBusy -or ($Page -eq 'admin' -and -not $global:IsAdmin)) { return }
+    & $global:PageAuth $Page
+    if ($Page -eq 'admin') { Show-AdminView }
+}
+$global:IsAdmin = $false
+if ($global:FirebaseKey) {
+    if (-not (Show-Login)) { $global:Tray.Visible = $false; $global:Tray.Dispose(); return }
+    if ($global:IsAdmin) {
+        $row = New-Object Windows.Controls.StackPanel; $row.Orientation = 'Horizontal'
+        $mark = New-Object Windows.Controls.TextBlock; $mark.Text = [string][char]0x2605; $mark.FontSize = 20; $mark.Width = 24; $mark.Margin = '0,0,10,0'; $mark.Foreground = (Col '#E2B45C')
+        $label = New-Object Windows.Controls.TextBlock; $label.Text = 'Admin'; $label.Foreground = '#F5EFE6'
+        [void]$row.Children.Add($mark); [void]$row.Children.Add($label)
+        $adm = New-Btn $global:Nav ' ' { Show-Page 'admin' }
+        $adm.Content = $row; $adm.Tag = 'admin'; $adm.Margin = '0,0,0,6'; $adm.HorizontalContentAlignment = 'Left'
+    }
+}
 try { Show-Page 'home'; $global:Clock.Start(); $global:Win.Add_Closed({ [Windows.Threading.Dispatcher]::CurrentDispatcher.InvokeShutdown() }); $global:Win.Show(); [Windows.Threading.Dispatcher]::Run() }
 catch { [void][Windows.MessageBox]::Show(($_.Exception.Message + "`r`n" + $_.InvocationInfo.PositionMessage), 'CEBEP') }
 finally { $global:Clock.Stop(); $global:Tray.Visible = $false; $global:Tray.Dispose() }

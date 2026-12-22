@@ -23,3 +23,6 @@ python3 build.py
 - Trocar DLLs em jogos pode quebrá-los ou levar a banimento por anti-cheat.
 - Fontes dos componentes em `FONTES.txt`. Cada componente tem sua própria licença.
 - Sem vínculo com Microsoft, NVIDIA, AMD, Intel ou Rockstar.
+
+## Segurança e atualizações
+Veja `SEGURANCA.md` e `assinar.ps1`.
