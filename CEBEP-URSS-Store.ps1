@@ -14,7 +14,7 @@ $global:AppBuild = 111
 # Login: cole a Chave de API da Web do Firebase (vazio = login desligado)
 $global:FirebaseKey = 'AIzaSyC3FBvHX2XNk8pYk71qEqiuNe55kUjIviE'
 $global:FirebaseDb = 'https://cebep-urss-store-default-rtdb.firebaseio.com'
-$global:UpdateRepo = 'KHAOS-OC97/CEBEP_releases'
+$global:UpdateRepo = 'KHAOS-OC97/CEBEP_URSS_STORE'
 $global:UpdateKey = '<RSAKeyValue><Modulus>oSSaLlKO1wew4ttR3hEicqGneuFgaUJPHAB0DbzOgrndCZx9i98fDR/oKItwWTr3huvGOeY/H8qe9adk2m/EmK38JXr4JPShyXRtsjH4DgF7M4r/f+G5UBVCpIi1ho2my6G3adk3CPHWSmQdRzxENqGd+2xcZ3ImMDlXaJktNiEB4TpSRg9Okry7RtLQmwazjQDi5T35+wO+sq0DpkLv8lJei0Og/zWLHnq69IyjLj/XJCLTFQI3mJWJ1pGWV187JBbV251ovcsm6NhFrShN+QsRWK/++Hz14VLDRJZd7dviJtpc4RhRUelI1W1OWNSYt44I08tfMwbMPzZ992eNOEAINwpO4aceNW8xTGbgSNF3/6fN0/dEX8RSAiWoLr2pb8PJRMkbg8GOpiZAzgOwoPgSqFnq/LRp3NxyfkBCda7+EcQjB0qfFp9XDhxFhqKYq27ZCteDFvlHTOZAgOFoI3NTAov3m4cj+0QZkbZ6pXnfCzN3ra/xnClRJUlT1a8h</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>'
 $global:UpdateDir = Join-Path "$env:LOCALAPPDATA" 'CEBEP-URSS-Store-update'
 function global:Test-Update([byte[]]$Manifest, [byte[]]$Signature, [byte[]]$Code) {
