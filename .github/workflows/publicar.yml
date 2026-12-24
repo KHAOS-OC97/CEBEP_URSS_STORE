@@ -1,0 +1,26 @@
+name: publicar
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    env:
+      SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y gcc binutils python3-pil fonts-dejavu-core
+      - name: Compilar, assinar e publicar
+        run: |
+          [ -n "$SIGNING_KEY" ] || { echo "Falta o secret SIGNING_KEY"; exit 1; }
+          N=$((1000 + GITHUB_RUN_NUMBER))
+          mkdir -p src assets
+          if [ -f launcher.c ]; then cp launcher.c src/; fi
+          sed -i "s/^\$global:AppBuild = [0-9]*/\$global:AppBuild = $N/" CEBEP-URSS-Store.ps1
+          /usr/bin/python3 build.py
+          pwsh ./assinar.ps1
+          gh release create "build-$N" release/app.ps1 release/manifest.json release/manifest.sig CEBEP-URSS-Store.exe --title "Build $N" --notes "Atualizacao automatica" --latest
