@@ -10,7 +10,7 @@ try {
     [void][Cebep.Shell]::SetCurrentProcessExplicitAppUserModelID('CEBEP.URSSStore')
 } catch {}
 # ---- Atualização assinada (preenchida por assinar.ps1) ----
-$global:AppBuild = 109
+$global:AppBuild = 111
 # Login: cole a Chave de API da Web do Firebase (vazio = login desligado)
 $global:FirebaseKey = 'AIzaSyC3FBvHX2XNk8pYk71qEqiuNe55kUjIviE'
 $global:FirebaseDb = 'https://cebep-urss-store-default-rtdb.firebaseio.com'
@@ -32,13 +32,17 @@ function global:Test-Update([byte[]]$Manifest, [byte[]]$Signature, [byte[]]$Code
 }
 if (-not $env:CEBEP_UPDATED -and $global:UpdateKey -and (Test-Path -LiteralPath $global:UpdateDir)) {
     $run = $null
+    $trying = Join-Path $global:UpdateDir 'testando.txt'
+    if (Test-Path -LiteralPath $trying) {
+        try { (Get-Content -Raw (Join-Path $global:UpdateDir 'manifest.json') | ConvertFrom-Json).build | Set-Content (Join-Path $global:UpdateDir 'ruim.txt'); Remove-Item (Join-Path $global:UpdateDir 'app.ps1'), $trying -Force } catch {}
+    }
     try {
         $code = [IO.File]::ReadAllBytes((Join-Path $global:UpdateDir 'app.ps1'))
         [void](Test-Update ([IO.File]::ReadAllBytes((Join-Path $global:UpdateDir 'manifest.json'))) ([IO.File]::ReadAllBytes((Join-Path $global:UpdateDir 'manifest.sig'))) $code)
         $run = Join-Path $PSScriptRoot 'atualizado.ps1'
         [IO.File]::WriteAllBytes($run, $code)
     } catch { $run = $null }
-    if ($run) { $env:CEBEP_UPDATED = '1'; & $run; return }
+    if ($run) { Set-Content -LiteralPath $trying 1; $env:CEBEP_UPDATED = '1'; & $run; return }
 }
 
 
@@ -55,7 +59,7 @@ try {
 [System.Windows.Forms.Application]::EnableVisualStyles()
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$global:AppVersion = '1.4.0'
+$global:AppVersion = '1.6.0'
 $global:AppData = Join-Path $env:LOCALAPPDATA 'CEBEP\URSS Store'
 $global:TempRoot = Join-Path $env:TEMP 'CEBEP-URSS-Store'
 New-Item -ItemType Directory -Path $global:AppData -Force | Out-Null
@@ -610,9 +614,14 @@ $global:Themes = @('Vermelho', 'Preto', 'Clássico', 'Neon Sunset')
 $global:ThemeFile = Join-Path $global:AppData 'tema.txt'
 $global:Map = @{}
 $saved = Get-Content -LiteralPath $global:ThemeFile -ErrorAction SilentlyContinue
-if ($saved -eq 'Preto') { $global:Map = @{ '14080B'='000000'; '1D0B0F'='0A0A0A'; '261014'='141414'; '3A151C'='222222'; '3A171D'='262626'; '4A2229'='333333'; 'B3132B'='8A6D24' } }
-if ($saved -eq 'Clássico') { $global:Map = @{ '14080B'='2A0507'; '1D0B0F'='4A0A0E'; '261014'='4F0D12'; '3A151C'='6B1218'; '3A171D'='6B1218'; '4A2229'='7A2228'; 'B3132B'='CC0000' } }
-if ($saved -eq 'Neon Sunset') { $global:Map = @{ '14080B'='120A2A'; '1D0B0F'='1C0F3D'; '261014'='27134F'; '3A151C'='3D1C6B'; '3A171D'='3D1C6B'; '4A2229'='4B2A7A'; 'B3132B'='E0247E'; 'E2B45C'='FFB357'; 'C9B8AE'='B9E9F2' } }
+function global:Get-ThemeMap([string]$saved) {
+    $map = @{}
+if ($saved -eq 'Preto') { $map = @{ '14080B'='010101'; '1D0B0F'='0A0A0A'; '261014'='141414'; '3A151C'='222222'; '3A171D'='262626'; '4A2229'='333333'; 'B3132B'='8A6D24' } }
+if ($saved -eq 'Clássico') { $map = @{ '14080B'='2A0507'; '1D0B0F'='4A0A0E'; '261014'='4F0D12'; '3A151C'='6B1218'; '3A171D'='6B1218'; '4A2229'='7A2228'; 'B3132B'='CC0000' } }
+if ($saved -eq 'Neon Sunset') { $map = @{ '14080B'='120A2A'; '1D0B0F'='1C0F3D'; '261014'='27134F'; '3A151C'='3D1C6B'; '3A171D'='3D1C6B'; '4A2229'='4B2A7A'; 'B3132B'='E0247E'; 'E2B45C'='FFB357'; 'C9B8AE'='B9E9F2' } }
+    return $map
+}
+$global:Map = Get-ThemeMap $saved
 function global:Col([string]$hex) { $rgb = $hex.Substring($hex.Length - 6); if ($global:Map[$rgb]) { $hex.Substring(0, $hex.Length - 6) + $global:Map[$rgb] } else { $hex } }
 $global:Motion = [Windows.SystemParameters]::ClientAreaAnimation
 
@@ -1088,7 +1097,7 @@ function global:Find-Duplicates {
 function global:Show-ToolsView {
     $wrap = New-Wrap
     [void](New-Tile $wrap 'Arquivos duplicados' 'Só mostra, não apaga' 'Escolha uma pasta para comparar.' @(@{T='Escolher pasta'; A={ Find-Duplicates }}))
-    [void](New-Tile $wrap 'Tema de cores' 'Vale na próxima abertura' '' @(foreach ($name in $global:Themes) { @{T=$name; A={ Set-Content -LiteralPath $global:ThemeFile $name; Set-UiStatus "Tema $name salvo. Feche e abra o app." }.GetNewClosure()} }))
+    [void](New-Tile $wrap 'Tema de cores' 'Vale na hora' '' @(foreach ($name in $global:Themes) { @{T=$name; A={ Set-Theme $name }.GetNewClosure()} }))
     [void](New-Tile $wrap 'Ponto de restauração' 'Opcional, pede administrador' 'Requer a Proteção do Sistema ativada.' @(@{T='Criar ponto'; A={ New-RestorePoint }}))
     $log = 'Nada registrado ainda.'
     if (Test-Path -LiteralPath $global:LogFile) { $log = (Get-Content -LiteralPath $global:LogFile -Encoding UTF8 -Tail 25) -join "`n" }
@@ -1548,7 +1557,7 @@ $global:LangFile = Join-Path $global:AppData 'idioma.txt'
 $global:Lang = Get-Content -LiteralPath $global:LangFile -ErrorAction SilentlyContinue
 if (-not $global:Lang) { $global:Lang = (Get-UICulture).TwoLetterISOLanguageName }
 if ($global:Lang -notin 'pt', 'en', 'ru') { $global:Lang = 'en' }
-$table = @'
+$global:Table = @'
 Início|Home|Главная
 Runtimes|Runtimes|Компоненты
 Essenciais|Essentials|Основное
@@ -1642,7 +1651,7 @@ Pronto.|Ready.|Готово.
 $global:Words = @{}
 if ($global:Lang -ne 'pt') {
     $col = if ($global:Lang -eq 'en') { 1 } else { 2 }
-    foreach ($line in $table -split "`n") { $f = $line.Trim() -split '\|'; if ($f.Count -eq 3) { $global:Words[$f[0]] = $f[$col] } }
+    foreach ($line in $global:Table -split "`n") { $f = $line.Trim() -split '\|'; if ($f.Count -eq 3) { $global:Words[$f[0]] = $f[$col] } }
 }
 function global:Tr([string]$s) { if ($s -and $global:Words.ContainsKey($s)) { $global:Words[$s] } else { $s } }
 $global:Text8 = ${function:New-Text}
@@ -1677,7 +1686,7 @@ function global:Show-ToolsView {
     $wrap = New-Wrap
     [void](New-Tile $wrap 'Idioma' 'Português / English / Русский' '' @(foreach ($l in @(@('Português','pt'), @('English','en'), @('Русский','ru'))) {
         $code = $l[1]
-        @{T=$l[0]; A={ Set-Content -LiteralPath $global:LangFile $code; [void][Windows.MessageBox]::Show('Reabra o app. / Restart the app. / Перезапустите приложение.', 'CEBEP') }.GetNewClosure()} }))
+        @{T=$l[0]; A={ Set-Language $code }.GetNewClosure()} }))
     & $global:ToolsLang
 }
 
@@ -1727,13 +1736,72 @@ function global:Get-AppUpdate {
         $build = Test-Update ([IO.File]::ReadAllBytes((Join-Path $temp 'manifest.json'))) ([IO.File]::ReadAllBytes((Join-Path $temp 'manifest.sig'))) ([IO.File]::ReadAllBytes((Join-Path $temp 'app.ps1')))
         Copy-Item (Join-Path $temp '*') $global:UpdateDir -Force
         Set-UiStatus "Atualização $build verificada e salva. Feche e abra o app."
-    } catch { Set-UiStatus $_.Exception.Message }
+    } catch {
+        if ($_.Exception.Message -match '404') { Set-UiStatus 'Nenhuma atualização publicada ainda (o repositório de versões não foi encontrado).' }
+        else { Set-UiStatus "Não foi possível atualizar: $($_.Exception.Message)" }
+    }
 }
 $global:ToolsSec = ${function:Show-ToolsView}
 function global:Show-ToolsView {
     $wrap = New-Wrap
     [void](New-Tile $wrap 'Atualizar o app' "Versão interna $global:AppBuild" 'Só instala pacotes com a assinatura do projeto.' @(@{T='Procurar atualização'; A={ Get-AppUpdate }}))
     & $global:ToolsSec
+}
+
+# ---- Trocar tema e idioma sem reabrir ----
+function global:Update-Shell([scriptblock]$Color, [scriptblock]$Text) {
+    $queue = New-Object Collections.Queue; $queue.Enqueue($global:Win)
+    $changes = New-Object Collections.ArrayList
+    while ($queue.Count) {
+        $node = $queue.Dequeue()
+        if ($Color) {
+            foreach ($prop in 'Background', 'Foreground', 'BorderBrush', 'Fill', 'Stroke') {
+                $brush = $node.$prop
+                if ($brush -is [Windows.Media.SolidColorBrush]) { $new = & $Color $brush.Color.ToString(); if ($new) { [void]$changes.Add(@($node, $prop, $new)) } }
+            }
+        }
+        if ($Text) {
+            foreach ($prop in 'Text', 'Content', 'ToolTip') {
+                if ($node -is [Windows.Controls.TextBox]) { break }
+                $value = $node.$prop
+                if ($value -is [string]) { $new = & $Text $value; if ($new) { [void]$changes.Add(@($node, $prop, $new)) } }
+            }
+        }
+        foreach ($child in [Windows.LogicalTreeHelper]::GetChildren($node)) { if ($child -is [Windows.DependencyObject]) { $queue.Enqueue($child) } }
+    }
+    foreach ($c in $changes) { $target = $c[0]; $target.($c[1]) = $c[2] }
+}
+function global:Set-Theme([string]$Name) {
+    $old = $global:Map; $new = Get-ThemeMap $Name
+    $back = @{}; foreach ($k in $old.Keys) { $back[$old[$k]] = $k }
+    $global:Map = $new
+    Update-Shell -Color {
+        param($hex)
+        $rgb = $hex.Substring(3); $base = if ($back[$rgb]) { $back[$rgb] } else { $rgb }
+        $to = if ($new[$base]) { $new[$base] } else { $base }
+        if ($to -ne $rgb) { $hex.Substring(0, 3) + $to }
+    }.GetNewClosure()
+    Set-Content -LiteralPath $global:ThemeFile $Name
+    Show-Page $global:Page
+    Set-UiStatus "Tema $Name aplicado."
+}
+function global:Set-Words([string]$Code) {
+    $global:Lang = $Code; $global:Words = @{}
+    if ($Code -eq 'pt') { return }
+    $col = if ($Code -eq 'en') { 1 } else { 2 }
+    foreach ($line in $global:Table -split "`n") { $f = $line.Trim() -split '\|'; if ($f.Count -eq 3) { $global:Words[$f[0]] = $f[$col] } }
+}
+function global:Set-Language([string]$Code) {
+    $back = @{}; foreach ($k in $global:Words.Keys) { $back[$global:Words[$k]] = $k }
+    Set-Words $Code
+    Update-Shell -Text {
+        param($value)
+        $pt = if ($back.ContainsKey($value)) { $back[$value] } else { $value }
+        $to = Tr $pt
+        if ($to -cne $value) { $to }
+    }.GetNewClosure()
+    Set-Content -LiteralPath $global:LangFile $Code
+    Show-Page $global:Page
 }
 
 # Fagulhas subindo ao fundo
@@ -1956,7 +2024,170 @@ function global:Show-AccessBadge {
     $global:BadgeTimer.Add_Tick({ $label.Text = Get-AccessText $global:Until ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) }.GetNewClosure())
     $global:BadgeTimer.Start()
 }
+# ---- Contas, painel, suporte e extras ----
+$global:News = "• Minha conta: avatar, senha, sons e iniciar com o Windows`n• Avisos, suporte e relatório de erro`n• Autodiagnóstico e tempo jogado`n• Limite de 2 PCs por conta"
+function global:Items($Obj) { if ($Obj) { $Obj.PSObject.Properties } }
+function global:Now-Ms { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
+function global:Ask-Text([string]$Prompt, [string]$Default = '') { [Microsoft.VisualBasic.Interaction]::InputBox($Prompt, 'CEBEP', $Default) }
+function global:Get-Pref([string]$Name) { Get-Content -LiteralPath (Join-Path $global:AppData "$Name.txt") -ErrorAction SilentlyContinue }
+function global:Set-Pref([string]$Name, $Value) { New-Item -ItemType Directory $global:AppData -Force | Out-Null; Set-Content -LiteralPath (Join-Path $global:AppData "$Name.txt") $Value }
+
+# 2, 3, 7, 9: verificações no login (se as regras novas faltarem, não trava o app)
+$global:Access15 = ${function:Test-Access}
+function global:Test-Access {
+    $ok = & $global:Access15
+    $id = $global:Session.localId
+    $global:Cfg = $null; try { $global:Cfg = Invoke-Db 'Get' 'config' } catch {}
+    if (-not $global:IsAdmin) {
+        if ($global:Cfg.maintenance) { [void][Windows.MessageBox]::Show('App em manutenção. Tente mais tarde.', 'CEBEP'); return $false }
+        try {
+            if (-not (Invoke-Account 'lookup' @{ idToken = $global:Session.idToken }).users[0].emailVerified) {
+                if ([Windows.MessageBox]::Show('Confirme seu e-mail (veja o spam). Reenviar o link?', 'CEBEP', 'YesNo') -eq 'Yes') { Invoke-Account 'sendOobCode' @{ requestType = 'VERIFY_EMAIL'; idToken = $global:Session.idToken } | Out-Null }
+                return $false
+            }
+        } catch {}
+    }
+    if (-not $ok) { return $false }
+    try {
+        if (-not (Get-Pref 'pc')) { Set-Pref 'pc' ([guid]::NewGuid().ToString('N')) }
+        $pc = "$(Get-Pref 'pc')"
+        if (-not $global:IsAdmin) {
+            $a = Invoke-Db 'Get' "devices/$id/1"; $b = Invoke-Db 'Get' "devices/$id/2"
+            if ($a -ne $pc -and $b -ne $pc) {
+                if ($a -and $b) { [void][Windows.MessageBox]::Show('Limite de 2 PCs atingido. Peça a um admin para liberar.', 'CEBEP'); return $false }
+                Invoke-Db 'Put' "devices/$id/$(if ($a) { 2 } else { 1 })" $pc | Out-Null
+            }
+        }
+        Invoke-Db 'Post' "history/$id" @{ at = (Now-Ms); pc = $env:COMPUTERNAME } | Out-Null
+    } catch {}
+    return $true
+}
+$global:SetAccess15 = ${function:Set-Access}
+function global:Set-Access([string]$Id, $Value) {
+    try { Invoke-Db 'Post' 'audit' @{ at = (Now-Ms); admin = $global:Session.localId; user = $Id; value = "$Value" } | Out-Null } catch {}
+    & $global:SetAccess15 $Id $Value
+}
+function global:Set-Config([string]$Path, $Value) {
+    try { Invoke-Db 'Put' "config/$Path" $Value | Out-Null; $global:Cfg = Invoke-Db 'Get' 'config'; Show-Page 'admin' } catch { Set-UiStatus 'Não foi possível salvar. Confira as regras do banco.' }
+}
+function global:Format-When($Ms) { [DateTimeOffset]::FromUnixTimeMilliseconds([long]$Ms).LocalDateTime.ToString('dd/MM HH:mm') }
+
+# 4, 8, 9, 10, 11, 12: painel admin
+$global:Admin15 = ${function:Show-AdminView}
+function global:Show-AdminView {
+    $search = New-Object Windows.Controls.TextBox; $search.Padding = '8'; $search.Margin = '0,0,16,12'
+    & $global:Admin15
+    $list = $global:Body.Children[$global:Body.Children.Count - 1]
+    try { $users = Invoke-Db 'Get' 'users'; $access = Invoke-Db 'Get' 'access' } catch { return }
+    $all = @(Items $users); $life = 0; $active = 0
+    foreach ($u in $all) { $v = "$($access.($u.Name))"; if ($v -eq 'vitalicio') { $life++ } elseif ($v -and [long]$v -gt (Now-Ms)) { $active++ } }
+    $global:Body.Children.Insert($global:Body.Children.IndexOf($list), $search)
+    $global:Body.Children.Insert($global:Body.Children.IndexOf($search), (New-Object Windows.Controls.TextBlock -Property @{ Text = "Usuários: $($all.Count)  |  Vitalícios: $life  |  Ativos: $active  |  Sem acesso: $($all.Count - $life - $active)    Buscar abaixo:"; Foreground = '#F5EFE6'; Margin = '0,0,0,6' }))
+    $search.Add_TextChanged({ foreach ($card in $list.Children) { $line = "$($card.Tag) $($card.Child.Children[2].Text)"; $card.Visibility = if ($line.IndexOf($search.Text, [StringComparison]::OrdinalIgnoreCase) -ge 0) { 'Visible' } else { 'Collapsed' } } }.GetNewClosure())
+    foreach ($card in $list.Children) {
+        $u = $all | Where-Object { $_.Value.username -eq $card.Tag } | Select-Object -First 1
+        if (-not $u) { continue }
+        $id = $u.Name; $row = New-Object Windows.Controls.WrapPanel; [void]$card.Child.Children.Add($row)
+        [void](New-Btn $row 'Histórico' { $h = @(Items (Invoke-Db 'Get' "history/$id") | Sort-Object { $_.Value.at } -Descending | Select-Object -First 15 | ForEach-Object { "$(Format-When $_.Value.at)  $($_.Value.pc)" }); [void][Windows.MessageBox]::Show(($h -join "`n"), 'Acessos') }.GetNewClosure())
+        [void](New-Btn $row 'Liberar PCs' { try { Invoke-Db 'Delete' "devices/$id" | Out-Null; Set-UiStatus 'PCs liberados.' } catch { Set-UiStatus 'Não autorizado.' } }.GetNewClosure())
+    }
+    $tools = New-Wrap
+    [void](New-Tile $tools 'Aviso para todos' 'Aparece ao abrir o app' "$($global:Cfg.message)" @(@{T='Escrever'; A={ $m = Ask-Text 'Aviso (até 300 letras):'; if ($m) { Set-Config 'message' $m } }}, @{T='Apagar'; A={ Set-Config 'message' '' }}))
+    [void](New-Tile $tools 'Manutenção' $(if ($global:Cfg.maintenance) { 'LIGADA' } else { 'desligada' }) 'Só admins entram enquanto estiver ligada.' @(@{T='Ligar/desligar'; A={ Set-Config 'maintenance' (-not [bool]$global:Cfg.maintenance) }}))
+    [void](New-Tile $tools 'Funções desativadas' 'Sem lançar versão nova' ((Items $global:Cfg.off | Where-Object Value | ForEach-Object Name) -join ', ') @(foreach ($p in 'runtimes', 'cleanup', 'optimize', 'games', 'tools', 'monitor') { @{T=$p; A={ Set-Config "off/$p" (-not [bool]$global:Cfg.off.$p) }.GetNewClosure()} }))
+    $audit = @(); try { $audit = @(Items (Invoke-Db 'Get' 'audit') | Sort-Object { $_.Value.at } -Descending | Select-Object -First 10 | ForEach-Object { "$(Format-When $_.Value.at)  $($users.($_.Value.admin).username) → $($users.($_.Value.user).username): $($_.Value.value)" }) } catch {}
+    [void](New-Tile $tools 'Registro de liberações' 'Últimas 10' ($audit -join "`n") @() 760)
+    $mail = @(); try { $mail = @(Items (Invoke-Db 'Get' 'reports') | Sort-Object { $_.Value.at } -Descending | Select-Object -First 10 | ForEach-Object { "$(Format-When $_.Value.at)  $($users.($_.Value.uid).username) [$($_.Value.type)] $($_.Value.text)" }) } catch {}
+    [void](New-Tile $tools 'Suporte e erros recebidos' 'Últimos 10' ($mail -join "`n`n") @() 760)
+}
+
+# 6, 22, 23, 24, 26, 28, 30, 21: minha conta
+$global:Avatars = @(@(0x2694, '#B3132B'), @(0x265E, '#2D5BD6'), @(0x2620, '#333333'), @(0x26A1, '#C98A00'), @(0x2638, '#127C71'), @(0x2668, '#C2410C'), @(0x262F, '#6B21A8'), @(0x2605, '#0F766E'), @(0x265B, '#9D174D'), @(0x2622, '#3F6212'))
+function global:Send-Report([string]$Type, [string]$Text) {
+    if (-not $Text) { return }
+    if ($Text.Length -gt 1500) { $Text = $Text.Substring(0, 1500) }
+    try { Invoke-Db 'Post' 'reports' @{ at = (Now-Ms); uid = $global:Session.localId; type = $Type; text = $Text } | Out-Null; Set-UiStatus 'Mensagem enviada. Envio concluído.' } catch { Set-UiStatus 'Não foi possível enviar.' }
+}
+function global:Set-Startup([bool]$On) {
+    $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    if ($On) { New-ItemProperty $key -Name 'CEBEP' -PropertyType String -Force -Value "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -STA -File `"$(Join-Path $PSScriptRoot 'CEBEP-URSS-Store.ps1')`"" | Out-Null; Set-UiStatus 'Iniciar com o Windows ativado.' }
+    else { Remove-ItemProperty $key -Name 'CEBEP' -ErrorAction SilentlyContinue; Set-UiStatus 'Removido da inicialização. Alteração salva.' }
+}
+function global:Show-Diagnosis {
+    $checks = [ordered]@{
+        'Banco de dados' = { [void](Invoke-Db 'Get' 'config'); $true }
+        'Atualização configurada' = { [bool]($global:UpdateRepo -and $global:UpdateKey) }
+        'Pasta de dados grava' = { Set-Pref 'teste' 1; $true }
+        'Ícone do app' = { Test-Path (Join-Path $PSScriptRoot 'assets\icon.ico') }
+        'Steam encontrada' = { Test-Path 'HKCU:\Software\Valve\Steam' }
+        'NVIDIA (nvidia-smi)' = { [bool](Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue) }
+        'winget' = { [bool](Get-Command winget.exe -ErrorAction SilentlyContinue) }
+    }
+    $lines = foreach ($c in $checks.GetEnumerator()) { $r = $false; try { $r = & $c.Value } catch {}; "$(if ($r) { '✔' } else { '✖' })  $($c.Key)" }
+    [void][Windows.MessageBox]::Show(($lines -join "`n"), 'Autodiagnóstico')
+}
+function global:Show-Avatar {
+    $pick = $global:Avatars[[int](Get-Pref 'avatar') % $global:Avatars.Count]
+    $global:AvatarText.Text = [string][char]$pick[0]; $global:AvatarBox.Background = $pick[1]
+}
+function global:Show-AccountView {
+    [void](New-Text $global:Body 'Minha conta' 26)
+    $wrap = New-Wrap
+    $stack = New-Tile $wrap 'Avatar' 'Escolha o seu' '' @() 760
+    $row = New-Object Windows.Controls.WrapPanel; [void]$stack.Children.Add($row)
+    foreach ($i in 0..($global:Avatars.Count - 1)) { [void](New-Btn $row ([string][char]$global:Avatars[$i][0]) { Set-Pref 'avatar' $i; Show-Avatar }.GetNewClosure() $global:Avatars[$i][1]) }
+    [void](New-Tile $wrap 'Senha' '' 'Mínimo de 8 caracteres.' @(@{T='Trocar senha'; A={
+        if ([Windows.MessageBox]::Show('Enviar por e-mail um link seguro para trocar a senha?', 'CEBEP', 'YesNo') -ne 'Yes') { return }
+        try { $mail = (Invoke-Account 'lookup' @{ idToken = $global:Session.idToken }).users[0].email; Invoke-Account 'sendOobCode' @{ requestType = 'PASSWORD_RESET'; email = $mail } | Out-Null; Set-UiStatus 'Link enviado. Envio concluído.' } catch { Set-UiStatus 'Não foi possível enviar. Entre novamente.' } }}))
+    [void](New-Tile $wrap 'Sons' '' 'Toque discreto nos avisos.' @(@{T='Ligar/desligar'; A={ $off = "$(Get-Pref 'mudo')" -eq '1'; Set-Pref 'mudo' $(if ($off) { 0 } else { 1 }); Set-UiStatus 'Preferência de som salva.' }}))
+    [void](New-Tile $wrap 'Iniciar com o Windows' '' '' @(@{T='Ativar'; A={ Set-Startup $true }}, @{T='Desativar'; A={ Set-Startup $false }}))
+    [void](New-Tile $wrap 'Suporte' 'Chega ao painel admin' '' @(@{T='Enviar mensagem'; A={ Send-Report 'suporte' (Ask-Text 'Sua mensagem:') }}, @{T='Relatar erro'; A={
+        $text = "build $global:AppBuild | $([Environment]::OSVersion.Version) | $(@($global:Error | Select-Object -First 3) -join ' / ')"
+        if ([Windows.MessageBox]::Show("Enviar estes dados aos admins?`n`n$text", 'CEBEP', 'YesNo') -eq 'Yes') { Send-Report 'erro' $text } }}))
+    [void](New-Tile $wrap 'Autodiagnóstico' '' 'Verifica o que está funcionando.' @(@{T='Verificar'; A={ Show-Diagnosis }}))
+    $times = (Items (Get-PlayTime) | Sort-Object Value -Descending | ForEach-Object { "$($_.Name): $([Math]::Floor($_.Value / 60)) h $($_.Value % 60) min" }) -join "`n"
+    [void](New-Tile $wrap 'Tempo jogado' 'Conta só com o app aberto' $times @() 760)
+}
+function global:Get-PlayTime { try { "$(Get-Pref 'tempo')" | ConvertFrom-Json } catch {} }
+function global:Add-PlayMinute {
+    if ($null -eq $global:GameList) { $global:GameList = @(Get-Games) }
+    $paths = @(Get-Process | ForEach-Object { try { $_.Path } catch {} })
+    $total = @{}; foreach ($p in Items (Get-PlayTime)) { $total[$p.Name] = [int]$p.Value }
+    $hit = $false
+    foreach ($g in $global:GameList) {
+        $root = "$($g.Path)".TrimEnd('\', '/').Replace('/', '\') + '\'
+        if ($root.Length -gt 4 -and ($paths | Where-Object { $_ -and $_.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) })) { $total[$g.Name] = 1 + $total[$g.Name]; $hit = $true }
+    }
+    if ($hit) { Set-Pref 'tempo' ($total | ConvertTo-Json -Compress) }
+}
+$global:Toast15 = ${function:Show-Toast}
+function global:Show-Toast([string]$Text, [string]$Color = '#2E9E5B') { & $global:Toast15 $Text $Color; if ("$(Get-Pref 'mudo')" -ne '1') { [Media.SystemSounds]::Asterisk.Play() } }
+$global:Page15 = ${function:Show-Page}
+function global:Show-Page {
+    param([string]$Page)
+    if ($global:IsBusy) { return }
+    if (-not $global:IsAdmin -and $global:Cfg.off.$Page) { Show-Toast 'Função desativada temporariamente.' '#F5A524'; return }
+    & $global:Page15 $Page
+    if ($Page -eq 'account') { Show-AccountView }
+}
+# depois do login: avatar, avisos, novidades e tempo jogado
+$Win.Add_ContentRendered({
+    if ($global:Session) {
+        $global:AvatarText = New-Object Windows.Controls.TextBlock -Property @{ FontSize = 28; Foreground = '#FFFFFF'; HorizontalAlignment = 'Center'; VerticalAlignment = 'Center' }
+        $global:AvatarBox = New-Object Windows.Controls.Border -Property @{ Width = 52; Height = 52; CornerRadius = 26; Cursor = 'Hand'; ToolTip = 'Minha conta'; Margin = '0,0,0,6'; Child = $global:AvatarText }
+        $global:AvatarBox.Add_MouseLeftButtonUp({ Show-Page 'account' })
+        $at = if ($global:Badge) { $global:Side.Children.IndexOf($global:Badge) } else { 1 }
+        $global:Side.Children.Insert($at, $global:AvatarBox); Show-Avatar
+        [void](New-Btn $global:Side 'Minha conta' { Show-Page 'account' })
+        if ($global:Cfg.message) { [void][Windows.MessageBox]::Show("$($global:Cfg.message)", 'Aviso') }
+        if ($global:Until -ne 'vitalicio') { $left = [long]$global:Until - (Now-Ms); if ($left -gt 0 -and $left -lt 259200000) { Show-Toast 'Seu acesso vence em menos de 3 dias.' '#F5A524' } }
+    }
+    if ("$(Get-Pref 'novidades')" -ne "$global:AppVersion") { Set-Pref 'novidades' $global:AppVersion; [void][Windows.MessageBox]::Show($global:News, "Novidades da versão $global:AppVersion") }
+    $global:PlayTimer = New-Object Windows.Threading.DispatcherTimer; $global:PlayTimer.Interval = [TimeSpan]::FromMinutes(1)
+    $global:PlayTimer.Add_Tick({ try { Add-PlayMinute } catch {} }); $global:PlayTimer.Start()
+})
 $global:IsAdmin = $false
+Remove-Item -LiteralPath (Join-Path $global:UpdateDir 'testando.txt') -Force -ErrorAction SilentlyContinue
 if ($global:FirebaseKey) {
     if (-not (Show-Login)) { $global:Tray.Visible = $false; $global:Tray.Dispose(); return }
     Show-AccessBadge
@@ -2005,8 +2236,10 @@ function global:Find-Update {
         $base = "https://github.com/$($global:UpdateRepo)/releases/latest/download"
         Invoke-WebRequest "$base/manifest.json" -OutFile "$temp\manifest.json" -UseBasicParsing -TimeoutSec 8
         $info = Get-Content -Raw "$temp\manifest.json" | ConvertFrom-Json
-        if ([int]$info.build -le $global:AppBuild) { return }
-        foreach ($name in 'manifest.sig', 'app.ps1') { Invoke-WebRequest "$base/$name" -OutFile "$temp\$name" -UseBasicParsing -TimeoutSec 20 }
+        if ([int]$info.build -le $global:AppBuild -or "$($info.build)" -eq "$(Get-Content (Join-Path $global:UpdateDir 'ruim.txt') -ErrorAction SilentlyContinue)") { return }
+        $pct = 33
+        foreach ($name in 'manifest.sig', 'app.ps1') { Set-UiStatus "Baixando atualização: $name" $pct; Invoke-WebRequest "$base/$name" -OutFile "$temp\$name" -UseBasicParsing -TimeoutSec 20; $pct += 33 }
+        Set-UiStatus 'Atualização baixada.' 100
         [void](Test-Update ([IO.File]::ReadAllBytes("$temp\manifest.json")) ([IO.File]::ReadAllBytes("$temp\manifest.sig")) ([IO.File]::ReadAllBytes("$temp\app.ps1")))
         Copy-Item "$temp\*" $global:UpdateDir -Force
         Show-UpdateBox "Nova versão $($info.version) (build $($info.build)) pronta!" '#FFCC00' $true

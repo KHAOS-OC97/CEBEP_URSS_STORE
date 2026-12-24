@@ -2,9 +2,16 @@
   "rules": {
     ".read": false,
     ".write": false,
-    "admins": { "$uid": { ".read": "auth != null && auth.uid === $uid" } },
+    "admins": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid"
+      }
+    },
     "usernames": {
-      "$name": { ".write": "auth != null && !data.exists() && newData.val() === auth.uid", ".validate": "$name.matches(/^[a-z0-9_]{3,20}$/)" }
+      "$name": {
+        ".write": "auth != null && !data.exists() && newData.val() === auth.uid",
+        ".validate": "$name.matches(/^[a-z0-9_]{3,20}$/)"
+      }
     },
     "users": {
       ".read": "auth != null && root.child('admins').child(auth.uid).val() === true",
@@ -12,9 +19,15 @@
         ".read": "auth != null && auth.uid === $uid",
         ".write": "auth != null && auth.uid === $uid && !data.exists()",
         ".validate": "newData.child('email').val() === auth.token.email && root.child('usernames').child(newData.child('username').val().toLowerCase()).val() === $uid",
-        "username": { ".validate": "newData.isString()" },
-        "email": { ".validate": "newData.isString()" },
-        "$other": { ".validate": false }
+        "username": {
+          ".validate": "newData.isString()"
+        },
+        "email": {
+          ".validate": "newData.isString()"
+        },
+        "$other": {
+          ".validate": false
+        }
       }
     },
     "access": {
@@ -22,6 +35,42 @@
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
         ".write": "auth != null && root.child('admins').child(auth.uid).val() === true"
+      }
+    },
+    "config": {
+      ".read": "auth != null",
+      ".write": "auth != null && root.child('admins').child(auth.uid).val() === true"
+    },
+    "devices": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid || (auth != null && root.child('admins').child(auth.uid).val() === true)",
+        ".write": "auth != null && root.child('admins').child(auth.uid).val() === true",
+        "$slot": {
+          ".write": "auth != null && auth.uid === $uid && !data.exists()",
+          ".validate": "$slot.matches(/^[12]$/) && newData.isString()"
+        }
+      }
+    },
+    "history": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).val() === true",
+      "$uid": {
+        "$id": {
+          ".write": "auth != null && auth.uid === $uid && !data.exists()",
+          ".validate": "newData.hasChildren(['at','pc'])"
+        }
+      }
+    },
+    "audit": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).val() === true",
+      "$id": {
+        ".write": "auth != null && root.child('admins').child(auth.uid).val() === true && !data.exists()"
+      }
+    },
+    "reports": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).val() === true",
+      "$id": {
+        ".write": "auth != null && !data.exists() && newData.child('uid').val() === auth.uid",
+        ".validate": "newData.child('text').isString() && newData.child('text').val().length <= 1500"
       }
     }
   }
