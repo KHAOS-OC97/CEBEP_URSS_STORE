@@ -10,7 +10,7 @@ try {
     [void][Cebep.Shell]::SetCurrentProcessExplicitAppUserModelID('CEBEP.URSSStore')
 } catch {}
 # ---- Atualização assinada (preenchida por assinar.ps1) ----
-$global:AppBuild = 111
+$global:AppBuild = 112
 # Login: cole a Chave de API da Web do Firebase (vazio = login desligado)
 $global:FirebaseKey = 'AIzaSyC3FBvHX2XNk8pYk71qEqiuNe55kUjIviE'
 $global:FirebaseDb = 'https://cebep-urss-store-default-rtdb.firebaseio.com'
@@ -59,7 +59,7 @@ try {
 [System.Windows.Forms.Application]::EnableVisualStyles()
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$global:AppVersion = '1.6.0'
+$global:AppVersion = '1.6.1'
 $global:AppData = Join-Path $env:LOCALAPPDATA 'CEBEP\URSS Store'
 $global:TempRoot = Join-Path $env:TEMP 'CEBEP-URSS-Store'
 New-Item -ItemType Directory -Path $global:AppData -Force | Out-Null
@@ -1737,7 +1737,8 @@ function global:Get-AppUpdate {
         Copy-Item (Join-Path $temp '*') $global:UpdateDir -Force
         Set-UiStatus "Atualização $build verificada e salva. Feche e abra o app."
     } catch {
-        if ($_.Exception.Message -match '404') { Set-UiStatus 'Nenhuma atualização publicada ainda (o repositório de versões não foi encontrado).' }
+        if ($_.Exception.Message -match 'versão mais nova') { Set-UiStatus 'Você já está na versão mais recente. Verificação concluída.' }
+        elseif ($_.Exception.Message -match '404') { Set-UiStatus 'Nenhuma atualização publicada ainda (o repositório de versões não foi encontrado).' }
         else { Set-UiStatus "Não foi possível atualizar: $($_.Exception.Message)" }
     }
 }
@@ -2025,7 +2026,7 @@ function global:Show-AccessBadge {
     $global:BadgeTimer.Start()
 }
 # ---- Contas, painel, suporte e extras ----
-$global:News = "• Minha conta: avatar, senha, sons e iniciar com o Windows`n• Avisos, suporte e relatório de erro`n• Autodiagnóstico e tempo jogado`n• Limite de 2 PCs por conta"
+$global:News = "• Botão Conta visível no menu`n• Mensagem de atualização mais clara"
 function global:Items($Obj) { if ($Obj) { $Obj.PSObject.Properties } }
 function global:Now-Ms { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
 function global:Ask-Text([string]$Prompt, [string]$Default = '') { [Microsoft.VisualBasic.Interaction]::InputBox($Prompt, 'CEBEP', $Default) }
@@ -2178,7 +2179,12 @@ $Win.Add_ContentRendered({
         $global:AvatarBox.Add_MouseLeftButtonUp({ Show-Page 'account' })
         $at = if ($global:Badge) { $global:Side.Children.IndexOf($global:Badge) } else { 1 }
         $global:Side.Children.Insert($at, $global:AvatarBox); Show-Avatar
-        [void](New-Btn $global:Side 'Minha conta' { Show-Page 'account' })
+        # Conta e Sair lado a lado, para caberem na janela
+        $exit = $global:Side.Children | Where-Object { $_ -is [Windows.Controls.Button] -and $_.Content -eq (Tr 'Sair da conta') } | Select-Object -First 1
+        $pair = New-Object Windows.Controls.WrapPanel; $pair.HorizontalAlignment = 'Center'
+        [void](New-Btn $pair 'Conta' { Show-Page 'account' })
+        if ($exit) { $global:Side.Children.Remove($exit); $exit.Content = 'Sair'; [void]$pair.Children.Add($exit) }
+        [void]$global:Side.Children.Add($pair)
         if ($global:Cfg.message) { [void][Windows.MessageBox]::Show("$($global:Cfg.message)", 'Aviso') }
         if ($global:Until -ne 'vitalicio') { $left = [long]$global:Until - (Now-Ms); if ($left -gt 0 -and $left -lt 259200000) { Show-Toast 'Seu acesso vence em menos de 3 dias.' '#F5A524' } }
     }
