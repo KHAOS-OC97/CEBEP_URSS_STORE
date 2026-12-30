@@ -7,97 +7,182 @@ on:
     paths:
       - ".github/workflows/compilar-alttab-x64.yml"
       - "docs/WHISK-X64.md"
+      - "CEBEP-URSS-Store.ps1"
+
+concurrency:
+  group: cebep-alttab-x64-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-x64:
     name: Build native Windows x64
-    runs-on: windows-2022
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+      WHISK_TARGET: x86_64-pc-windows-msvc
     steps:
       - name: Checkout CEBEP repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Checkout upstream Whisk (MIT)
+      - name: Validate CEBEP PowerShell application syntax
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tokens = $null
+          $errors = $null
+          $scriptPath = Join-Path $env:GITHUB_WORKSPACE 'CEBEP-URSS-Store.ps1'
+          [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error ("Line {0}: {1}" -f $_.Extent.StartLineNumber, $_.Message) }
+            throw 'The CEBEP PowerShell script contains syntax errors.'
+          }
+          Write-Host 'CEBEP-URSS-Store.ps1 syntax: OK'
+
+      - name: Checkout pinned upstream Whisk source (MIT)
         uses: actions/checkout@v4
         with:
           repository: Arunjay4213/whisk
           ref: 55121fabfa13440c940ce7ae5653a87f8c62d501
           path: src
+          persist-credentials: false
 
       - name: Configure Rust x64 MSVC toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
 
-      - name: Configure Visual Studio x64 linker
+      - name: Configure Windows x64 MSVC environment
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
 
-      - name: Convert application manifest to AMD64
+      - name: Verify native x64 build environment
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $manifestPath = 'src/crates/whisk/whisk.manifest'
-          $manifest = [System.IO.File]::ReadAllText((Resolve-Path $manifestPath))
-          if ($manifest -notmatch 'processorArchitecture="arm64"') {
-            throw 'Expected the upstream ARM64 manifest marker was not found. Review the pinned upstream source before building.'
-          }
-          $manifest = $manifest.Replace('processorArchitecture="arm64"', 'processorArchitecture="amd64"')
-          [System.IO.File]::WriteAllText((Resolve-Path $manifestPath), $manifest, [System.Text.UTF8Encoding]::new($false))
-          if ($manifest -notmatch 'processorArchitecture="amd64"') {
-            throw 'The manifest was not converted to AMD64.'
-          }
+          if (-not [Environment]::Is64BitOperatingSystem) { throw 'The build runner is not a 64-bit Windows system.' }
+          if ($env:PROCESSOR_ARCHITECTURE -notin @('AMD64', 'ARM64')) { throw "Unexpected runner architecture: $env:PROCESSOR_ARCHITECTURE" }
+          rustc -Vv
+          cargo -V
+          where.exe link.exe
+          rustc --print cfg --target $env:WHISK_TARGET | Select-String 'target_arch="x86_64"'
+          if ($LASTEXITCODE -ne 0) { throw 'Rust x64 target is not available.' }
 
-      - name: Run Whisk core tests on Windows x64
+      - name: Configure x64 manifest and static MSVC runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $manifestPath = Join-Path $env:GITHUB_WORKSPACE 'src/crates/whisk/whisk.manifest'
+          $manifest = [System.IO.File]::ReadAllText($manifestPath)
+          $armMarker = 'processorArchitecture="arm64"'
+          if ([regex]::Matches($manifest, [regex]::Escape($armMarker)).Count -ne 1) {
+            throw 'The pinned upstream ARM64 manifest has changed. Review it before changing the x64 port.'
+          }
+          $manifest = $manifest.Replace($armMarker, 'processorArchitecture="amd64"')
+          if ($manifest -notmatch 'processorArchitecture="amd64"') { throw 'AMD64 manifest conversion failed.' }
+          [System.IO.File]::WriteAllText($manifestPath, $manifest, [System.Text.UTF8Encoding]::new($false))
+
+          $cargoConfigPath = Join-Path $env:GITHUB_WORKSPACE 'src/.cargo/config.toml'
+          $cargoConfig = [System.IO.File]::ReadAllText($cargoConfigPath)
+          if ($cargoConfig -match '(?m)^\[target\.x86_64-pc-windows-msvc\]') {
+            throw 'The pinned upstream cargo config already has an x64 section. Review the upstream change instead of appending blindly.'
+          }
+          $cargoConfig += @"
+
+          [target.x86_64-pc-windows-msvc]
+          linker = "link.exe"
+          rustflags = ["-C", "target-feature=+crt-static"]
+          "@
+          [System.IO.File]::WriteAllText($cargoConfigPath, $cargoConfig, [System.Text.UTF8Encoding]::new($false))
+
+          # Keep the upstream end-to-end static check usable for the x64 fork.
+          $e2ePath = Join-Path $env:GITHUB_WORKSPACE 'src/tools/e2e/run.sh'
+          $e2e = [System.IO.File]::ReadAllText($e2ePath)
+          $e2e = $e2e.Replace('is ARM64 (0xaa64)', 'is x64 (0x8664)')
+          $e2e = $e2e.Replace('test "$m" = aa64', 'test "$m" = 8664')
+          $e2e = $e2e.Replace('--version reports aarch64', '--version reports x86_64')
+          $e2e = $e2e.Replace('grep -q aarch64', 'grep -q x86_64')
+          if ($e2e -notmatch 'is x64 \(0x8664\)' -or $e2e -notmatch 'grep -q x86_64') {
+            throw 'Could not adapt the upstream end-to-end architecture assertions.'
+          }
+          [System.IO.File]::WriteAllText($e2ePath, $e2e, [System.Text.UTF8Encoding]::new($false))
+
+          Write-Host 'Manifest: AMD64; MSVC x64; static CRT; x64 test assertions.'
+
+      - name: Run Whisk core tests for native Windows x64
         shell: pwsh
         working-directory: src
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          cargo test --locked --target x86_64-pc-windows-msvc -p whisk-core
+          cargo test --locked --target $env:WHISK_TARGET -p whisk-core
 
-      - name: Compile native x64 executable
+      - name: Build Whisk and Windows test helper for x64
         shell: pwsh
         working-directory: src
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          cargo build --locked --release --target x86_64-pc-windows-msvc -p whisk
+          cargo build --locked --release --target $env:WHISK_TARGET -p whisk -p whisk-testwin
 
-      - name: Verify PE architecture and run smoke test
+      - name: Verify PE x64, version, and Windows startup
         shell: pwsh
         working-directory: src
         run: |
           $ErrorActionPreference = 'Stop'
           $exe = Join-Path $PWD 'target/x86_64-pc-windows-msvc/release/whisk.exe'
-          if (!(Test-Path $exe)) { throw "Executable not found: $exe" }
+          $testHelper = Join-Path $PWD 'target/x86_64-pc-windows-msvc/release/whisk-testwin.exe'
+          if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Executable not found: $exe" }
+          if (!(Test-Path -LiteralPath $testHelper -PathType Leaf)) { throw "Windows test helper not found: $testHelper" }
 
           $stream = [System.IO.File]::OpenRead($exe)
+          $reader = $null
           try {
             $reader = [System.IO.BinaryReader]::new($stream)
+            if ($reader.ReadUInt16() -ne 0x5A4D) { throw 'Invalid DOS signature.' }
             $stream.Position = 0x3c
             $peOffset = $reader.ReadInt32()
+            if ($peOffset -lt 64 -or $peOffset -gt ($stream.Length - 26)) { throw 'Invalid PE header offset.' }
             $stream.Position = $peOffset
             if ($reader.ReadUInt32() -ne 0x00004550) { throw 'Invalid PE signature.' }
             $machine = $reader.ReadUInt16()
+            $stream.Position = $peOffset + 24
+            $optionalMagic = $reader.ReadUInt16()
           }
           finally {
-            $stream.Dispose()
+            if ($reader) { $reader.Dispose() } else { $stream.Dispose() }
           }
+          if ($machine -ne 0x8664) { throw ('Wrong PE machine: 0x{0:X4}; expected x64 0x8664.' -f $machine) }
+          if ($optionalMagic -ne 0x20B) { throw ('Wrong optional-header magic: 0x{0:X4}; expected PE32+.' -f $optionalMagic) }
 
-          if ($machine -ne 0x8664) {
-            throw ('Wrong PE machine: 0x{0:X4}; expected x64 0x8664.' -f $machine)
-          }
+          $version = (& $exe --version 2>&1 | Out-String).Trim()
+          $versionExit = $LASTEXITCODE
+          if ($versionExit -ne 0) { throw "Whisk --version failed (exit $versionExit): $version" }
+          if ($version -notmatch '\(x86_64\)') { throw "Unexpected executable architecture: $version" }
 
-          $version = (& $exe --version | Out-String).Trim()
-          if ($LASTEXITCODE -ne 0) { throw 'Whisk --version smoke test failed.' }
-          if ($version -notmatch '\(x86_64\)') {
-            throw "Unexpected architecture reported by executable: $version"
+          $windowsList = (& $exe --dump-windows 2>&1 | Out-String).Trim()
+          $windowsExit = $LASTEXITCODE
+          if ($windowsExit -ne 0) { throw "Whisk window-enumeration smoke test failed: $windowsList" }
+          try { $null = $windowsList | ConvertFrom-Json } catch { throw "Whisk returned invalid window-list JSON: $windowsList" }
+
+          # Demo exercises window creation, the renderer and timed shutdown without installing the global keyboard hook.
+          $demo = Start-Process -FilePath $exe -ArgumentList @('--demo', '--exit-after', '1200') -PassThru
+          if (-not $demo.WaitForExit(15000)) {
+            Stop-Process -Id $demo.Id -Force -ErrorAction SilentlyContinue
+            throw 'Whisk demo did not close within 15 seconds.'
           }
-          Write-Host "Verified native x64: $version (PE machine 0x8664)"
+          if ($demo.ExitCode -ne 0) { throw "Whisk demo exited with code $($demo.ExitCode)." }
+
+          Write-Host "Verified x64 PE32+: $version"
+          Write-Host "Window enumeration: OK; demo startup/shutdown: OK; test helper: present."
 
       - name: Package CEBEP Alt+Tab x64
         shell: pwsh
@@ -113,17 +198,35 @@ jobs:
           This package contains Whisk by Arunjay Agrawal, licensed under the MIT License.
           Upstream source: https://github.com/Arunjay4213/whisk
           Upstream commit: 55121fabfa13440c940ce7ae5653a87f8c62d501
-          The Windows application manifest is set to AMD64 for this native x64 build.
-          See LICENSE for the complete MIT license and copyright notice.
+          The CEBEP x64 build targets native Windows x64 (Intel/AMD), PE machine 0x8664.
+          Changes: AMD64 application manifest, x86_64-pc-windows-msvc target, static MSVC CRT, and x64 CI assertions.
+          See LICENSE for the complete MIT license and original copyright notice.
           '@
           [System.IO.File]::WriteAllText((Join-Path $out 'THIRD-PARTY-NOTICE.txt'), $notice, [System.Text.UTF8Encoding]::new($false))
+          $readme = @'
+          CEBEP URSS ALT+TAB — Windows x64
+
+          Requisitos: Windows 10/11 de 64 bits em processador Intel ou AMD.
+          Instalação pelo aplicativo CEBEP URSS Store: abra a aba Essenciais e selecione Instalar.
+          O CEBEP valida o SHA-256 do pacote e a arquitetura PE antes de copiar o programa.
+          O aplicativo pode ser iniciado pelo menu Iniciar ou pelo atalho Alt+Tab quando estiver ativo.
+
+          Código-fonte e licenças:
+          https://github.com/KHAOS-OC97/CEBEP_URSS_STORE
+          https://github.com/Arunjay4213/whisk
+
+          Este pacote contém software de terceiros sob MIT. Consulte LICENSE e THIRD-PARTY-NOTICE.txt.
+          '@
+          [System.IO.File]::WriteAllText((Join-Path $out 'LEIA-ME-PT.txt'), $readme, [System.Text.UTF8Encoding]::new($false))
           $zip = Join-Path $env:GITHUB_WORKSPACE 'CEBEP_URSS_ALT+TAB-x64.zip'
-          Compress-Archive -Path (Join-Path $out '*') -DestinationPath $zip -Force
-          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path (Join-Path $out '*') -DestinationPath $zip -CompressionLevel Optimal
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           [System.IO.File]::WriteAllText("$zip.sha256", "$hash  CEBEP_URSS_ALT+TAB-x64.zip", [System.Text.UTF8Encoding]::new($false))
           Write-Host "SHA256: $hash"
+          Get-Item $zip | Select-Object Name, Length
 
-      - name: Upload build artifact
+      - name: Upload x64 test artifact
         uses: actions/upload-artifact@v4
         with:
           name: CEBEP-URSS-ALT-TAB-x64
@@ -133,11 +236,35 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Publish GitHub release
-        if: github.event_name == 'workflow_dispatch'
-        shell: pwsh
+  publish-release:
+    name: Publish x64 release
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: build-x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified x64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: CEBEP-URSS-ALT-TAB-x64
+          path: release
+
+      - name: Publish prerelease and checksum
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: alttab-x64-${{ github.run_number }}
+          name: CEBEP Alt+Tab x64 — Build ${{ github.run_number }}
+          body: |
+            Native Windows x64 build for Intel/AMD processors.
+            Built and checked on a Windows x64 runner. The release includes the PE x64 verification, window-list smoke test, demo startup/shutdown test, MIT license and SHA-256 checksum.
+            This is a prerelease until real-machine testing of the global Alt+Tab hook, window activation, live previews, multiple monitors and games is complete.
+          files: |
+            release/CEBEP_URSS_ALT+TAB-x64.zip
+            release/CEBEP_URSS_ALT+TAB-x64.zip.sha256
+          prerelease: true
+          make_latest: false
+          fail_on_unmatched_files: true
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $tag = "alttab-x64-$env:GITHUB_RUN_NUMBER"
-          gh release create $tag 'CEBEP_URSS_ALT+TAB-x64.zip' 'CEBEP_URSS_ALT+TAB-x64.zip.sha256' --repo $env:GITHUB_REPOSITORY --title "CEBEP Alt+Tab x64 - Build $env:GITHUB_RUN_NUMBER" --notes "Native Windows x64 build. Whisk upstream commit: 55121fabfa13440c940ce7ae5653a87f8c62d501. Licensed under MIT; see included LICENSE." --latest=false
+          GITHUB_TOKEN: ${{ github.token }}
