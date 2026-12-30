@@ -1,0 +1,143 @@
+name: CEBEP Alt+Tab x64
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/compilar-alttab-x64.yml"
+      - "docs/WHISK-X64.md"
+
+permissions:
+  contents: write
+
+jobs:
+  build-x64:
+    name: Build native Windows x64
+    runs-on: windows-2022
+    steps:
+      - name: Checkout CEBEP repository
+        uses: actions/checkout@v4
+
+      - name: Checkout upstream Whisk (MIT)
+        uses: actions/checkout@v4
+        with:
+          repository: Arunjay4213/whisk
+          ref: 55121fabfa13440c940ce7ae5653a87f8c62d501
+          path: src
+
+      - name: Configure Rust x64 MSVC toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Configure Visual Studio x64 linker
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Convert application manifest to AMD64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifestPath = 'src/crates/whisk/whisk.manifest'
+          $manifest = [System.IO.File]::ReadAllText((Resolve-Path $manifestPath))
+          if ($manifest -notmatch 'processorArchitecture="arm64"') {
+            throw 'Expected the upstream ARM64 manifest marker was not found. Review the pinned upstream source before building.'
+          }
+          $manifest = $manifest.Replace('processorArchitecture="arm64"', 'processorArchitecture="amd64"')
+          [System.IO.File]::WriteAllText((Resolve-Path $manifestPath), $manifest, [System.Text.UTF8Encoding]::new($false))
+          if ($manifest -notmatch 'processorArchitecture="amd64"') {
+            throw 'The manifest was not converted to AMD64.'
+          }
+
+      - name: Run Whisk core tests on Windows x64
+        shell: pwsh
+        working-directory: src
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test --locked --target x86_64-pc-windows-msvc -p whisk-core
+
+      - name: Compile native x64 executable
+        shell: pwsh
+        working-directory: src
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --locked --release --target x86_64-pc-windows-msvc -p whisk
+
+      - name: Verify PE architecture and run smoke test
+        shell: pwsh
+        working-directory: src
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $PWD 'target/x86_64-pc-windows-msvc/release/whisk.exe'
+          if (!(Test-Path $exe)) { throw "Executable not found: $exe" }
+
+          $stream = [System.IO.File]::OpenRead($exe)
+          try {
+            $reader = [System.IO.BinaryReader]::new($stream)
+            $stream.Position = 0x3c
+            $peOffset = $reader.ReadInt32()
+            $stream.Position = $peOffset
+            if ($reader.ReadUInt32() -ne 0x00004550) { throw 'Invalid PE signature.' }
+            $machine = $reader.ReadUInt16()
+          }
+          finally {
+            $stream.Dispose()
+          }
+
+          if ($machine -ne 0x8664) {
+            throw ('Wrong PE machine: 0x{0:X4}; expected x64 0x8664.' -f $machine)
+          }
+
+          $version = (& $exe --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'Whisk --version smoke test failed.' }
+          if ($version -notmatch '\(x86_64\)') {
+            throw "Unexpected architecture reported by executable: $version"
+          }
+          Write-Host "Verified native x64: $version (PE machine 0x8664)"
+
+      - name: Package CEBEP Alt+Tab x64
+        shell: pwsh
+        working-directory: src
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'out'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item 'target/x86_64-pc-windows-msvc/release/whisk.exe' (Join-Path $out 'CEBEP_URSS_ALT+TAB.exe')
+          Copy-Item 'LICENSE' (Join-Path $out 'LICENSE')
+          $notice = @'
+          CEBEP URSS ALT+TAB x64
+          This package contains Whisk by Arunjay Agrawal, licensed under the MIT License.
+          Upstream source: https://github.com/Arunjay4213/whisk
+          Upstream commit: 55121fabfa13440c940ce7ae5653a87f8c62d501
+          The Windows application manifest is set to AMD64 for this native x64 build.
+          See LICENSE for the complete MIT license and copyright notice.
+          '@
+          [System.IO.File]::WriteAllText((Join-Path $out 'THIRD-PARTY-NOTICE.txt'), $notice, [System.Text.UTF8Encoding]::new($false))
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'CEBEP_URSS_ALT+TAB-x64.zip'
+          Compress-Archive -Path (Join-Path $out '*') -DestinationPath $zip -Force
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText("$zip.sha256", "$hash  CEBEP_URSS_ALT+TAB-x64.zip", [System.Text.UTF8Encoding]::new($false))
+          Write-Host "SHA256: $hash"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CEBEP-URSS-ALT-TAB-x64
+          path: |
+            CEBEP_URSS_ALT+TAB-x64.zip
+            CEBEP_URSS_ALT+TAB-x64.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub release
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "alttab-x64-$env:GITHUB_RUN_NUMBER"
+          gh release create $tag 'CEBEP_URSS_ALT+TAB-x64.zip' 'CEBEP_URSS_ALT+TAB-x64.zip.sha256' --repo $env:GITHUB_REPOSITORY --title "CEBEP Alt+Tab x64 - Build $env:GITHUB_RUN_NUMBER" --notes "Native Windows x64 build. Whisk upstream commit: 55121fabfa13440c940ce7ae5653a87f8c62d501. Licensed under MIT; see included LICENSE." --latest=false
