@@ -43,7 +43,13 @@ jobs:
             $errors | ForEach-Object { Write-Error ("Line {0}: {1}" -f $_.Extent.StartLineNumber, $_.Message) }
             throw 'The CEBEP PowerShell script contains syntax errors.'
           }
-          Write-Host 'CEBEP-URSS-Store.ps1 syntax: OK'
+          $modulePath = Join-Path $env:GITHUB_WORKSPACE 'CEBEP-Whisk.ps1'
+          [System.Management.Automation.Language.Parser]::ParseFile($modulePath, [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error ("Module line {0}: {1}" -f $_.Extent.StartLineNumber, $_.Message) }
+            throw 'The CEBEP Whisk module contains syntax errors.'
+          }
+          Write-Host 'CEBEP PowerShell app and Whisk module syntax: OK'
 
       - name: Checkout pinned upstream Whisk source (MIT)
         uses: actions/checkout@v4
@@ -254,8 +260,8 @@ jobs:
       - name: Publish prerelease and checksum
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: alttab-x64-${{ github.run_number }}
-          name: CEBEP Alt+Tab x64 — Build ${{ github.run_number }}
+          tag_name: alttab-x64-latest
+          name: CEBEP Alt+Tab x64 — Latest verified build
           body: |
             Native Windows x64 build for Intel/AMD processors.
             Built and checked on a Windows x64 runner. The release includes the PE x64 verification, window-list smoke test, demo startup/shutdown test, MIT license and SHA-256 checksum.
