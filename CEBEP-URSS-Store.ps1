@@ -1117,7 +1117,9 @@ function global:Uninstall-Topgrade {
     Show-Page 'windows'
 }
 
-. (Join-Path $PSScriptRoot 'CEBEP-Whisk.ps1')`r`n`r`nfunction global:Show-WindowsView {
+. (Join-Path $PSScriptRoot 'CEBEP-Whisk.ps1')
+
+function global:Show-WindowsView {
     $wrap = New-Wrap
     $items = @(
         @('Visual C++ x64', 'Para programas de 64 bits.', 'https://aka.ms/vc14/vc_redist.x64.exe'),
