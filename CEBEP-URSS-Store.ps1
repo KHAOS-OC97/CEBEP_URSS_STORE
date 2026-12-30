@@ -1186,8 +1186,16 @@ function global:Show-WindowsView {
     }
     $buttons += @{T='Código-fonte'; A={ Show-OpenUrl 'https://github.com/topgrade-rs/topgrade' }}
     [void](New-Tile $wrap 'Topgrade' $state 'Atualiza vários programas de uma vez, pelo terminal.' $buttons)
-    [void](New-Tile $wrap 'Whisk' 'Só para Windows 11 ARM64' 'Alt+Tab alternativo feito em Rust. Projeto em fase inicial.' @(
-        @{T='Site oficial'; A={ Show-OpenUrl 'https://github.com/Arunjay4213/whisk' }}))
+    $whiskPath = Get-CEBEPWhiskPath
+    if ($whiskPath) {
+        $whiskState = 'INSTALADO · Windows x64'
+        $whiskButtons = @(@{T='Abrir'; A={ Start-CEBEPWhisk }}, @{T='Desinstalar'; A={ Uninstall-CEBEPWhisk }})
+    } else {
+        $whiskState = 'Windows 10/11 · Intel / AMD x64'
+        $whiskButtons = @(@{T='Instalar'; A={ Install-CEBEPWhisk }})
+    }
+    $whiskButtons += @{T='Código-fonte'; A={ Show-OpenUrl 'https://github.com/KHAOS-OC97/CEBEP_URSS_STORE/tree/main/docs/WHISK-X64.md' }}
+    [void](New-Tile $wrap 'CEBEP URSS ALT+TAB' $whiskState 'Alternador de janelas nativo para Windows x64 com pré-visualização, pesquisa e navegação por teclado.' $whiskButtons)
 }
 
 function global:Show-CleanupView {
