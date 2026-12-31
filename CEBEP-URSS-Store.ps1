@@ -10,7 +10,7 @@ try {
     [void][Cebep.Shell]::SetCurrentProcessExplicitAppUserModelID('CEBEP.URSSStore')
 } catch {}
 # ---- Atualização assinada (preenchida por assinar.ps1) ----
-$global:AppBuild = 125
+$global:AppBuild = 136
 # Login: cole a Chave de API da Web do Firebase (vazio = login desligado)
 $global:FirebaseKey = 'AIzaSyC3FBvHX2XNk8pYk71qEqiuNe55kUjIviE'
 $global:FirebaseDb = 'https://cebep-urss-store-default-rtdb.firebaseio.com'
@@ -59,11 +59,25 @@ try {
 [System.Windows.Forms.Application]::EnableVisualStyles()
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$global:AppVersion = '1.8.4'
+$global:AppVersion = '1.9.7'
 $global:AppData = Join-Path $env:LOCALAPPDATA 'CEBEP\URSS Store'
 $global:TempRoot = Join-Path $env:TEMP 'CEBEP-URSS-Store'
 New-Item -ItemType Directory -Path $global:AppData -Force | Out-Null
 New-Item -ItemType Directory -Path $global:TempRoot -Force | Out-Null
+$global:IsElevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+function global:Start-AsAdmin {
+    $start = Join-Path $PSScriptRoot 'CEBEP-URSS-Store.ps1'
+    Remove-Item Env:CEBEP_UPDATED -ErrorAction SilentlyContinue
+    Start-Process (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -Verb RunAs -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -STA -File `"$start`""
+}
+if (-not $global:IsElevated -and "$(Get-Content -LiteralPath (Join-Path $global:AppData 'admin_sempre.txt') -ErrorAction SilentlyContinue)" -eq '1') {
+    try {
+        Start-AsAdmin
+        # sem isto, uma atualização recém-baixada seria marcada como defeituosa
+        Remove-Item -LiteralPath (Join-Path $global:UpdateDir 'testando.txt') -ErrorAction SilentlyContinue
+        return
+    } catch {}   # permissão negada: abre normalmente
+}
 $global:IsBusy = $false
 $global:CancelOperation = $false
 $global:ProgressBar = $null
@@ -664,6 +678,8 @@ $raw = @'
 foreach ($k in $global:Map.Keys) { $raw = $raw.Replace($k, $global:Map[$k]) }
 [xml]$xaml = $raw
 $global:Win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
+$global:WinClosed = $false; $global:Restarting = $false
+$Win.Add_Closed({ $global:WinClosed = $true })
 $global:Body = $Win.FindName('Body'); $global:Nav = $Win.FindName('Nav')
 $global:StatusLabel = $Win.FindName('Status'); $global:ProgressBar = $Win.FindName('Bar')
 
@@ -841,7 +857,7 @@ function global:Install-RustyFiles {
     if ($global:IsBusy) { return }
     $installed = Get-RustyFilesPath
     if ($installed) {
-        try { Start-Process -FilePath $installed } catch { [void][Windows.MessageBox]::Show($_.Exception.Message, 'CEBEP', 'OK', 'Error') }
+        try { Start-AsUser $installed } catch { [void][Windows.MessageBox]::Show($_.Exception.Message, 'CEBEP', 'OK', 'Error') }
         return
     }
     if (-not [Environment]::Is64BitOperatingSystem) { [void][Windows.MessageBox]::Show('O RustyFiles exige Windows de 64 bits.', 'CEBEP'); return }
@@ -890,7 +906,7 @@ function global:Install-Bugio {
     if ($global:IsBusy) { return }
     $installed = Get-BugioPath
     if ($installed) {
-        try { Start-Process -FilePath $installed } catch { [void][Windows.MessageBox]::Show($_.Exception.Message, 'CEBEP', 'OK', 'Error') }
+        try { Start-AsUser $installed } catch { [void][Windows.MessageBox]::Show($_.Exception.Message, 'CEBEP', 'OK', 'Error') }
         return
     }
     if (-not [Environment]::Is64BitOperatingSystem) { [void][Windows.MessageBox]::Show('O Bugio exige Windows de 64 bits.', 'CEBEP'); return }
@@ -968,7 +984,7 @@ function global:Install-Argus {
     if ($global:IsBusy) { return }
     $installed = Get-ArgusPath
     if ($installed) {
-        try { Start-Process -FilePath $installed } catch { [void][Windows.MessageBox]::Show($_.Exception.Message, 'CEBEP', 'OK', 'Error') }
+        try { Start-AsUser $installed } catch { [void][Windows.MessageBox]::Show($_.Exception.Message, 'CEBEP', 'OK', 'Error') }
         return
     }
     if (-not [Environment]::Is64BitOperatingSystem -or [Environment]::OSVersion.Version.Build -lt 19045) { [void][Windows.MessageBox]::Show('O Argus exige Windows 10 22H2 ou mais novo, de 64 bits.', 'CEBEP'); return }
@@ -1014,7 +1030,7 @@ function global:Install-Pilune {
     if ($global:IsBusy) { return }
     $installed = Get-PilunePath
     if ($installed) {
-        try { Start-Process -FilePath $installed } catch { [void][Windows.MessageBox]::Show($_.Exception.Message, 'CEBEP', 'OK', 'Error') }
+        try { Start-AsUser $installed } catch { [void][Windows.MessageBox]::Show($_.Exception.Message, 'CEBEP', 'OK', 'Error') }
         return
     }
     if (-not [Environment]::Is64BitOperatingSystem -or [Environment]::OSVersion.Version.Build -lt 22000) { [void][Windows.MessageBox]::Show('O Pilune exige Windows 11 de 64 bits.', 'CEBEP'); return }
@@ -1117,6 +1133,829 @@ function global:Uninstall-Topgrade {
     Show-Page 'windows'
 }
 
+# ---- Window Switcher (Alt+Tab, MIT): instalado pelo winget, que confere o SHA-256 ----
+$global:SwitcherId = 'sigoden.WindowSwitcher'
+
+function global:Get-SwitcherPath {
+    $root = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
+    Get-ChildItem -Path (Join-Path $root "$($global:SwitcherId)*") -Filter 'window-switcher.exe' -Recurse -ErrorAction SilentlyContinue |
+        Select-Object -First 1 -ExpandProperty FullName
+}
+
+function global:Start-Switcher {
+    $exe = Get-SwitcherPath
+    if (-not $exe -or (Get-Process -Name 'window-switcher' -ErrorAction SilentlyContinue)) { return }
+    try { Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) } catch { [void][Windows.MessageBox]::Show($_.Exception.Message, 'CEBEP', 'OK', 'Error') }
+}
+
+function global:Install-Switcher {
+    if ($global:IsBusy) { return }
+    if (Get-SwitcherPath) { Start-Switcher; Set-UiStatus 'Window Switcher em execução.'; return }
+    if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) { [void][Windows.MessageBox]::Show('O winget não foi encontrado. Atualize o "Instalador de Aplicativo" pela Microsoft Store.', 'CEBEP'); return }
+    $warning = "Instalar o Window Switcher?`r`n`r`n- É um programa de terceiros (licença MIT), não é feito pela CEBEP.`r`n- Ele substitui o Alt+Tab e adiciona o Alt+`` (janelas do mesmo programa).`r`n- O Windows ou o antivírus podem alertar."
+    if ([Windows.MessageBox]::Show($warning, 'Confirmar instalação', 'YesNo', 'Warning') -ne 'Yes') { return }
+    $global:IsBusy = $true
+    try {
+        $process = Start-Process -FilePath winget.exe -PassThru -ArgumentList "install --id $global:SwitcherId -e --source winget --accept-source-agreements --accept-package-agreements"
+        while (-not $process.HasExited) { Set-UiStatus 'Instalando o Window Switcher...' 100; Start-Sleep -Milliseconds 200 }
+        $exe = Get-SwitcherPath
+        if (-not $exe) { throw 'A instalação não foi concluída. Verifique a internet ou se o antivírus bloqueou.' }
+        # o Alt+Tab vem desligado de fábrica: liga sem apagar uma configuração que já exista
+        $ini = Join-Path (Split-Path $exe) 'window-switcher.ini'
+        if (-not (Test-Path -LiteralPath $ini)) { Set-Content -LiteralPath $ini -Encoding ASCII -Value '[switch-apps]', 'enable = yes' }
+        Start-Switcher
+    } catch {
+        [void][Windows.MessageBox]::Show($_.Exception.Message, 'Falha na instalação', 'OK', 'Error')
+    } finally {
+        $global:IsBusy = $false
+        Set-UiStatus 'Pronto.' 0
+    }
+    Show-Page 'windows'
+}
+
+function global:Uninstall-Switcher {
+    if ($global:IsBusy) { return }
+    if ([Windows.MessageBox]::Show("Desinstalar o Window Switcher deste computador?`r`n`r`nSe você ativou `"iniciar com o Windows`" no ícone dele, desative antes.", 'CEBEP', 'YesNo', 'Warning') -ne 'Yes') { return }
+    $global:IsBusy = $true
+    try {
+        Get-Process -Name 'window-switcher' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction Stop
+        # --force: a pasta tem o .ini criado aqui, e sem isso o winget se recusa a removê-la
+        $process = Start-Process -FilePath winget.exe -PassThru -ArgumentList "uninstall --id $global:SwitcherId -e --force"
+        while (-not $process.HasExited) { Set-UiStatus 'Desinstalando o Window Switcher...' 100; Start-Sleep -Milliseconds 200 }
+        if (Get-SwitcherPath) { throw 'Não foi possível remover. Feche o Window Switcher e tente de novo.' }
+    } catch {
+        [void][Windows.MessageBox]::Show($_.Exception.Message, 'Falha ao desinstalar', 'OK', 'Error')
+    } finally {
+        $global:IsBusy = $false
+        Set-UiStatus 'Pronto.' 0
+    }
+    Show-Page 'windows'
+}
+
+# ---- Faxina CEBEP: ajustes e remoção de apps do Windows, com cópia dos valores para desfazer ----
+function global:Get-FaxinaItems {
+    $cu = 'HKCU:\Software\Microsoft\Windows\CurrentVersion'
+    $cdm = "$cu\ContentDeliveryManager"
+    @(
+        @{ T='Desligar o ID de publicidade'; R=@(,@("$cu\AdvertisingInfo", 'Enabled', 0)) }
+        @{ T='Desligar dicas e sugestões do Windows'; R=@(@($cdm, 'SubscribedContent-338389Enabled', 0), @($cdm, 'SoftLandingEnabled', 0)) }
+        @{ T='Impedir apps sugeridos no menu Iniciar'; R=@(@($cdm, 'SilentInstalledAppsEnabled', 0), @($cdm, 'SystemPaneSuggestionsEnabled', 0), @($cdm, 'SubscribedContent-338388Enabled', 0)) }
+        @{ T='Desligar a gravação de jogos em segundo plano'; R=@(,@('HKCU:\System\GameConfigStore', 'GameDVR_Enabled', 0)) }
+        @{ T='Mostrar as extensões dos arquivos'; R=@(,@("$cu\Explorer\Advanced", 'HideFileExt', 0)) }
+        @{ T='Tirar a busca na web do menu Iniciar'; Admin=$true; R=@(,@('HKCU:\Software\Policies\Microsoft\Windows\Explorer', 'DisableSearchBoxSuggestions', 1)) }
+        @{ T='Desligar os Widgets'; Admin=$true; R=@(,@('HKLM:\SOFTWARE\Policies\Microsoft\Dsh', 'AllowNewsAndInterests', 0)) }
+    )
+    $apps = [ordered]@{ 'Microsoft.Copilot'='Copilot'; 'Microsoft.BingNews'='Notícias'; 'Microsoft.BingWeather'='Clima'; 'Microsoft.MicrosoftSolitaireCollection'='Paciência'; 'Clipchamp.Clipchamp'='Clipchamp'; 'Microsoft.MicrosoftOfficeHub'='Hub do Microsoft 365'; 'Microsoft.WindowsFeedbackHub'='Hub de Comentários'; 'Microsoft.GetHelp'='Obter Ajuda' }
+    foreach ($id in $apps.Keys) { if (Get-AppxPackage -Name $id) { @{ T="Remover o app $($apps[$id])"; App=$id } } }
+}
+
+function global:Invoke-Faxina($Items, [bool]$Undo) {
+    $file = Join-Path $global:AppData 'faxina_backup.json'
+    $backup = @{}
+    if (Test-Path -LiteralPath $file) { (Get-Content -LiteralPath $file -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $backup[$_.Name] = $_.Value } }
+    $done = 0; $failed = @()
+    foreach ($item in $Items) {
+        try {
+            if ($item.App) {
+                if ($Undo) { continue }
+                Get-AppxPackage -Name $item.App | Remove-AppxPackage -ErrorAction Stop
+            } else {
+                foreach ($r in $item.R) {
+                    $path, $name, $value = $r; $id = "$path|$name"
+                    if ($Undo) {
+                        if (-not $backup.ContainsKey($id)) { continue }
+                        if ($null -eq $backup[$id]) { Remove-ItemProperty -LiteralPath $path -Name $name -ErrorAction SilentlyContinue }
+                        else { New-ItemProperty -LiteralPath $path -Name $name -Value ([int]$backup[$id]) -PropertyType DWord -Force | Out-Null }
+                        $backup.Remove($id)
+                    } else {
+                        if (-not (Test-Path -LiteralPath $path)) { New-Item -Path $path -Force | Out-Null }
+                        if (-not $backup.ContainsKey($id)) { $backup[$id] = (Get-ItemProperty -LiteralPath $path -Name $name -ErrorAction SilentlyContinue).$name }
+                        # grava a cópia antes de alterar
+                        ConvertTo-Json $backup | Set-Content -LiteralPath $file -Encoding UTF8
+                        New-ItemProperty -LiteralPath $path -Name $name -Value $value -PropertyType DWord -Force | Out-Null
+                    }
+                }
+            }
+            $done++
+        } catch { $failed += $item.T }
+    }
+    ConvertTo-Json $backup | Set-Content -LiteralPath $file -Encoding UTF8
+    $message = "$done item(ns) processado(s). Alguns só valem depois de sair da conta ou reiniciar."
+    if ($failed) { $message += "`n`nNão foi possível:`n- " + ($failed -join "`n- ") }
+    [void][Windows.MessageBox]::Show($message, 'Faxina CEBEP')
+}
+
+function global:Show-Faxina {
+    if ($global:IsBusy) { return }
+    $window = New-Object Windows.Window -Property @{ Title='Faxina CEBEP'; Width=520; SizeToContent='Height'; MaxHeight=680; WindowStartupLocation='CenterOwner'; Owner=$global:Win; Background='#171310' }
+    $stack = New-Object Windows.Controls.StackPanel -Property @{ Margin=20 }
+    $stack.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text='Marque o que deseja. "Desfazer" restaura os ajustes; apps removidos voltam pela Microsoft Store.'; TextWrapping='Wrap'; Foreground='#E0A93F'; Margin='0,0,0,12' })) | Out-Null
+    $boxes = foreach ($item in Get-FaxinaItems) {
+        $blocked = $item.Admin -and -not $global:IsElevated
+        $text = if ($blocked) { "$($item.T) (precisa do modo administrador)" } else { $item.T }
+        $box = New-Object Windows.Controls.CheckBox -Property @{ Content=$text; Tag=$item; IsEnabled=(-not $blocked); Foreground='White'; Margin='0,4,0,4' }
+        $stack.Children.Add($box) | Out-Null
+        $box
+    }
+    $row = New-Object Windows.Controls.StackPanel -Property @{ Orientation='Horizontal'; Margin='0,16,0,0' }
+    foreach ($undo in $false, $true) {
+        $button = New-Object Windows.Controls.Button -Property @{ Content=$(if ($undo) { 'Desfazer marcados' } else { 'Aplicar marcados' }); Padding='14,8'; Margin='0,0,10,0' }
+        $button.Add_Click({
+            $items = @($boxes | Where-Object { $_.IsChecked } | ForEach-Object { $_.Tag })
+            if (-not $items) { return }
+            if (-not $undo -and [Windows.MessageBox]::Show("Aplicar $($items.Count) item(ns)?", 'Faxina CEBEP', 'YesNo', 'Question') -ne 'Yes') { return }
+            Invoke-Faxina $items $undo
+            $window.Close()
+        }.GetNewClosure())
+        $row.Children.Add($button) | Out-Null
+    }
+    $stack.Children.Add($row) | Out-Null
+    $window.Content = New-Object Windows.Controls.ScrollViewer -Property @{ VerticalScrollBarVisibility='Auto'; Content=$stack }
+    [void]$window.ShowDialog()
+}
+
+# ---- Faxina CEBEP: aba própria. Ajustes adaptados do Win11Debloat (c) Raphire, licença MIT ----
+$global:FxData = @'
+#DisableTelemetry|Privacidade e Anúncios|Desabilitar telemetria, rastreamento e anúncios direcionados|0|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo]
+"Enabled"=dword:00000000
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Privacy]
+"TailoredExperiencesWithDiagnosticDataEnabled"=dword:00000000
+[HKEY_CURRENT_USER\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy]
+"HasAccepted"=dword:00000000
+[HKEY_CURRENT_USER\Software\Microsoft\Input\TIPC]
+"Enabled"=dword:00000000
+[HKEY_CURRENT_USER\Software\Microsoft\InputPersonalization]
+"RestrictImplicitInkCollection"=dword:00000001
+"RestrictImplicitTextCollection"=dword:00000001
+[HKEY_CURRENT_USER\Software\Microsoft\InputPersonalization\TrainedDataStore]
+"HarvestContacts"=dword:00000000
+[HKEY_CURRENT_USER\Software\Microsoft\Personalization\Settings]
+"AcceptedPrivacyPolicy"=dword:00000000
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\DataCollection]
+"AllowTelemetry"=dword:00000000
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"Start_TrackProgs"=dword:00000000
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\System]
+"PublishUserActivities"=dword:00000000
+"UploadUserActivities"=dword:00000000
+[HKEY_CURRENT_USER\SOFTWARE\Microsoft\Siuf\Rules]
+"NumberOfSIUFInPeriod"=dword:00000000
+"PeriodInNanoSeconds"=-
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\DataCollection]
+"DoNotShowFeedbackNotifications"=dword:00000001
+[HKEY_CURRENT_USER\Control Panel\International\User Profile]
+"HttpAcceptLanguageOptOut"=dword:00000001
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\AppCompat]
+"AITEnable"=dword:00000000
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge]
+"PersonalizationReportingEnabled"=dword:00000000
+"DiagnosticData"=dword:00000000
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\DiagTrack]
+"Start"=dword:00000004
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\WerSvc]
+"Start"=dword:00000004
+#DisableSuggestions|Privacidade e Anúncios|Desabilitar dicas, truques e conteúdo sugerido em todo o Windows|0|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager]
+"SubscribedContent-310093Enabled"=dword:00000000
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager]
+"SubscribedContent-338388Enabled"=dword:00000000
+"SystemPaneSuggestionsEnabled"=dword:00000000
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"Start_IrisRecommendations"=dword:00000000
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager]
+"SubscribedContent-338389Enabled"=dword:00000000
+"SoftLandingEnabled"=dword:00000000
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager]
+"SubscribedContent-338393Enabled"=dword:00000000
+"SubscribedContent-353694Enabled"=dword:00000000
+"SubscribedContent-353696Enabled"=dword:00000000
+"SubscribedContent-353698Enabled"=dword:00000000
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\SystemSettings\AccountNotifications]
+"EnableAccountNotifications"=dword:00000000
+[HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\UserProfileEngagement]
+"ScoobeSystemSettingEnabled"=dword:00000000
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"ShowSyncProviderNotifications"=dword:00000000
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager]
+"SilentInstalledAppsEnabled"=dword:00000000
+"PreInstalledAppsEnabled"=dword:00000000
+"OemPreInstalledAppsEnabled"=dword:00000000
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.Suggested]
+"Enabled"=dword:00000000
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Mobility]
+"OptedIn"=dword:00000000
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"Start_AccountNotifications"=dword:00000000
+[HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.BackupReminder]
+"Enabled"=dword:00000000
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\CDP]
+"EnablePromotionalAppsForShare"=dword:00000000
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\CloudContent]
+"DisableCopilotPinScreen"=dword:00000001
+"DisableGetStarted"=dword:00000001
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\Explorer]
+"HideRecommendedPersonalizedSites"=dword:00000001
+#DisableNotifications|Sistema|Desabilitar notificações do sistema e de apps do Windows|0|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\PushNotifications]
+"ToastEnabled"=dword:00000000
+#DisableLocationServices|Privacidade e Anúncios|Desabilitar serviços de localização do Windows e acesso dos apps à localização|0|999999
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors]
+"DisableLocation"=dword:00000001
+#DisableFindMyDevice|Privacidade e Anúncios|Desabilitar rastreamento de localização do Localizar Meu Dispositivo|0|999999
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\FindMyDevice]
+"AllowFindMyDevice"=dword:00000000
+#DisableLockscreenTips|Privacidade e Anúncios|Desabilitar dicas e truques na tela de bloqueio|0|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager]
+"SubscribedContent-338387Enabled"=dword:00000000
+"RotatingLockScreenOverlayEnabled"=dword:00000000
+#EnableDesktopSpotlight|Aparência|Habilitar papel de parede e atalho do destaque do Windows na área de trabalho|0|999999
+[HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\CloudContent]
+"DisableSpotlightCollectionOnDesktop"=-
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel]
+"{2cc5ca98-6485-489a-920e-b3e88a6ccce3}"=-
+#DisableDesktopSpotlight|Aparência|Desabilitar papel de parede do destaque do Windows na área de trabalho|0|999999
+[HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\CloudContent]
+"DisableSpotlightCollectionOnDesktop"=dword:00000001
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel]
+"{2cc5ca98-6485-489a-920e-b3e88a6ccce3}"=-
+#HideDesktopSpotlightIcon|Aparência|Ocultar o atalho de área de trabalho 'Saiba mais sobre esta imagem'|0|999999
+[HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\CloudContent]
+"DisableSpotlightCollectionOnDesktop"=-
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel]
+"{2cc5ca98-6485-489a-920e-b3e88a6ccce3}"=dword:00000001
+#DisableEdgeAds|Navegadores|Desabilitar anúncios, sugestões e feed de notícias no Microsoft Edge|0|999999
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge]
+"NewTabPageContentEnabled"=dword:00000000
+"NewTabPageHideDefaultTopSites"=dword:00000001
+"EdgeShoppingAssistantEnabled"=dword:00000000
+"TabServicesEnabled"=dword:00000000
+"AlternateErrorPagesEnabled"=dword:00000000
+"UserFeedbackAllowed"=dword:00000000
+"ShowRecommendationsEnabled"=dword:00000000
+"WalletDonationEnabled"=dword:00000000
+"HideFirstRunExperience"=dword:00000001
+"ShowMicrosoftRewards"=dword:00000000
+"DefaultBrowserSettingEnabled"=dword:00000000
+"DefaultBrowserSettingsCampaignEnabled"=dword:00000000
+"SpotlightExperiencesAndRecommendationsEnabled"=dword:00000000
+"ShowAcrobatSubscriptionButton"=dword:00000000
+"AddressBarTrendingSuggestEnabled"=dword:00000000
+"ShowPDFDefaultRecommendationsEnabled"=dword:00000000
+"MicrosoftEdgeInsiderPromotionEnabled"=dword:00000000
+#DisableBackgroundApps|Sistema|Desabilitar a atividade em segundo plano de apps da Microsoft Store|0|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications]
+"GlobalUserDisabled"=dword:00000001
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Search]
+"BackgroundAppGlobalToggle"=dword:00000000
+#DisableCopilot|IA|Desabilitar Microsoft Copilot|22621|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"ShowCopilotButton"=dword:00000000
+[HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\WindowsCopilot]
+"TurnOffWindowsCopilot"=dword:00000001
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot]
+"TurnOffWindowsCopilot"=dword:00000001
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"CopilotPWAPin"=dword:00000000
+"TaskbarCompanion"=dword:00000000
+"ShowCopilotNudges"=dword:00000000
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked]
+"{CB3B0003-8088-4EDE-8769-8B354AB2FF8C}"=""
+#DisableOfficeCopilot|IA|Desabilitar Copilot no Word, Excel, PowerPoint e OneNote|0|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Office\16.0\Word\Options]
+"EnableCopilot"=dword:00000000
+[HKEY_CURRENT_USER\Software\Microsoft\Office\16.0\Excel\Options]
+"EnableCopilot"=dword:00000000
+[HKEY_CURRENT_USER\Software\Microsoft\Office\16.0\PowerPoint\Options]
+"Enable Copilot in Settings"=dword:00000000
+[HKEY_CURRENT_USER\Software\Microsoft\Office\16.0\OneNote\Options\Copilot]
+"CopilotEnabled"=dword:00000000
+"CopilotNotebooksEnabled"=dword:00000000
+"CopilotSkittleEnabled"=dword:00000000
+#DisableRecall|IA|Desabilitar Windows Recall|22621|999999
+[HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\WindowsAI]
+"DisableAIDataAnalysis"=dword:00000001
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsAI]
+"DisableAIDataAnalysis"=dword:00000001
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsAI]
+"AllowRecallEnablement"=dword:00000000
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsAI]
+"TurnOffSavingSnapshots"=dword:00000001
+[HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\WindowsAI]
+"DisableClickToDo"=dword:00000001
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsAI]
+"DisableClickToDo"=dword:00000001
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"RecallPin"=dword:00000000
+#DisableAISvcAutoStart|IA|Impedir que o serviço de IA inicie automaticamente|22621|999999
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\WSAIFabricSvc]
+"Start"=dword:00000003
+#DisableDVR|Jogos|Desabilitar gravação de tela/jogos do Xbox|0|999999
+[HKEY_CURRENT_USER\System\GameConfigStore]
+"GameDVR_Enabled"=dword:00000000
+[HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\GameDVR]
+"AppCaptureEnabled"=dword:00000000
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\GameDVR]
+"AllowGameDVR"=dword:00000000
+#DisableGameBarIntegration|Jogos|Desabilitar integração do Game Bar|0|999999
+[HKEY_CURRENT_USER\SOFTWARE\Microsoft\GameBar]
+"UseNexusForGameBarEnabled"=dword:00000000
+[HKEY_CLASSES_ROOT\ms-gamebar]
+@="URL:ms-gamebar"
+"URL Protocol"=""
+"NoOpenWith"=""
+[HKEY_CLASSES_ROOT\ms-gamebar\shell\open\command]
+@="%SystemRoot%/System32/systray.exe"
+[HKEY_CLASSES_ROOT\ms-gamebarservices]
+@="URL:ms-gamebarservices"
+"URL Protocol"=""
+"NoOpenWith"=""
+[HKEY_CLASSES_ROOT\ms-gamebarservices\shell\open\command]
+@="%SystemRoot%/System32/systray.exe"
+#DisableStartRecommended|Menu Iniciar|Ocultar seção de recomendações no Menu Iniciar|22621|999999
+[HKEY_CURRENT_USER\SOFTWARE\Policies\Microsoft\Windows\Explorer]
+"HideRecommendedSection"=dword:00000001
+#DisableStartAllApps|Menu Iniciar|Ocultar seção 'Todos os Apps' no Menu Iniciar|26200|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer]
+"NoStartMenuMorePrograms"=dword:00000001
+#DisableStartPhoneLink|Menu Iniciar|Desabilitar integração do Vincular ao Celular no Menu Iniciar|22621|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Start\Companions\Microsoft.YourPhone_8wekyb3d8bbwe]
+"IsEnabled"=dword:00000000
+#HideStartUserInformation|Menu Iniciar|Ocultar seu nome e foto de perfil no Menu Iniciar|26200|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Start]
+"HideUserInformation"=dword:00000001
+#DisableBing|Pesquisa|Desabilitar pesquisa web do Bing e integração do Copilot na pesquisa|0|999999
+[HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\Explorer]
+"DisableSearchBoxSuggestions"=dword:00000001
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\Windows Search]
+"AllowCortana"=dword:00000000
+"CortanaConsent"=dword:00000000
+#DisableCloudSearch|Pesquisa|Desabilitar conteúdo da nuvem na pesquisa do Windows|16299|999999
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\Windows Search]
+"AllowCloudSearch"=dword:00000000
+#DisableStoreSearchSuggestions|Pesquisa|Desabilitar sugestões de apps da Microsoft Store na pesquisa|22621|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\SearchSettings]
+"IsStoreSuggestionsEnabled"=dword:00000000
+#DisableStartWebView2|Pesquisa|Otimizar o uso de memória da pesquisa do Windows desabilitando o WebView2|22000|999999
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\FeatureManagement\Overrides\8\1694661260]
+"EnabledState"=dword:00000001
+#DisableSettings365Ads|Privacidade e Anúncios|Ocultar anúncios do Microsoft 365 Copilot na Página Inicial de Configurações|22000|999999
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\CloudContent]
+"DisableConsumerAccountStateContent"=dword:00000001
+#DisableSettingsHome|Outros|Ocultar página 'Inicial' de Configurações|22000|999999
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer]
+"SettingsPageVisibility"="hide:home"
+#DisableEdgeAI|Navegadores|Desabilitar funcionalidades de IA no Microsoft Edge|22621|999999
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge]
+"CopilotCDPPageContext"=dword:00000000
+"CopilotPageContext"=dword:00000000
+"HubsSidebarEnabled"=dword:00000000
+"Microsoft365CopilotChatIconEnabled"=dword:00000000
+"EdgeEntraCopilotPageContext"=dword:00000000
+"EdgeHistoryAISearchEnabled"=dword:00000000
+"ComposeInlineEnabled"=dword:00000000
+"GenAILocalFoundationalModelSettings"=dword:00000001
+"NewTabPageBingChatEnabled"=dword:00000000
+"BuiltInAIAPIsEnabled"=dword:00000000
+"AIGenThemesEnabled"=dword:00000000
+"ShareBrowsingHistoryWithCopilotSearchAllowed"=dword:00000000
+"CopilotCoworkToolActionsEnabled"=dword:00000000
+"CopilotAddressBarSuggestionsEnabled"=dword:00000000
+"CopilotNewTabPageEnabled"=dword:00000000
+"M365LinksAutoOpenCopilotEnabled"=dword:00000000
+"RemixAvailability"=dword:00000000
+"BlueprintGWAAvailability"=dword:00000000
+#DisableChromeAI|Navegadores|Desabilitar funcionalidades de IA no Google Chrome|22621|999999
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google]
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome]
+"AIModeSettings"=dword:00000001
+"AutofillPredictionSettings"=dword:00000002
+"ChromeSuggestionsSettings"=dword:00000001
+"CreateThemesSettings"=dword:00000002
+"DevToolsGenAiSettings"=dword:00000002
+"FindAndFillWithGeminiSettings"=dword:00000002
+"GeminiSettings"=dword:00000001
+"GeminiSparkSettings"=dword:00000001
+"GenAILocalFoundationalModelSettings"=dword:00000001
+"HelpMeWriteSettings"=dword:00000002
+"HistorySearchSettings"=dword:00000002
+"SearchContentSharingSettings"=dword:00000001
+"SmartTabSharingSettings"=dword:00000001
+"TabCompareSettings"=dword:00000002
+"ThirdPartyAiChatSettings"=dword:00000001
+"VoiceTypingSettings"=dword:00000002
+#DisablePaintAI|IA|Desabilitar funcionalidades de IA no Paint|22621|999999
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint]
+"DisableCocreator"=dword:00000001
+"DisableGenerativeFill"=dword:00000001
+"DisableImageCreator"=dword:00000001
+"DisableGenerativeErase"=dword:00000001
+"DisableRemoveBackground"=dword:00000001
+#DisableNotepadAI|IA|Desabilitar funcionalidades de IA no Bloco de Notas|22621|999999
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\WindowsNotepad]
+"DisableAIFeatures"=dword:00000001
+#EnableDarkMode|Aparência|Habilitar tema escuro para o sistema e apps|0|999999
+[HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize]
+"AppsUseLightTheme"=dword:00000000
+"SystemUsesLightTheme"=dword:00000000
+#RevertContextMenu|Sistema|Usar estilo clássico de menu de contexto do Windows 10|22000|999999
+[HKEY_CURRENT_USER\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32]
+@=""
+[HKEY_CURRENT_USER\Software\Classes\CLSID\{51668040-5e31-4023-bbe3-149163bd80f1}\InprocServer32]
+@=""
+#DisableMouseAcceleration|Teclado e Mouse|Desabilitar Melhorar Precisão do Ponteiro (aceleração do mouse)|0|999999
+[HKEY_CURRENT_USER\Control Panel\Mouse]
+"MouseSpeed"="0"
+"MouseThreshold1"="0"
+"MouseThreshold2"="0"
+#DisableWindowSnapping|Multitarefa|Desabilitar ajuste de janelas|0|999999
+[HKEY_CURRENT_USER\Control Panel\Desktop]
+"WindowArrangementActive"="0"
+#DisableSnapAssist|Multitarefa|Desabilitar sugestões de apps ao ajustar janelas|22000|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"SnapAssist"=dword:00000000
+#DisableSnapLayouts|Multitarefa|Ocultar painel de layouts de ajuste no topo da tela e no botão de maximizar|22000|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"EnableSnapBar"=dword:00000000
+"EnableSnapAssistFlyout"=dword:00000000
+#HideTabsInAltTab|Multitarefa|Ocultar abas de apps ao ajustar janelas ou pressionar Alt+Tab|22000|999999
+[HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"MultiTaskingAltTabFilter"=dword:00000003
+#Show3TabsInAltTab|Multitarefa|Mostrar 3 abas de apps ao ajustar janelas ou pressionar Alt+Tab|22000|999999
+[HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"MultiTaskingAltTabFilter"=dword:00000002
+#Show5TabsInAltTab|Multitarefa|Mostrar 5 abas de apps ao ajustar janelas ou pressionar Alt+Tab|22000|999999
+[HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"MultiTaskingAltTabFilter"=dword:00000001
+#Show20TabsInAltTab|Multitarefa|Mostrar 20 abas de apps ao ajustar janelas ou pressionar Alt+Tab|22000|999999
+[HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"MultiTaskingAltTabFilter"=dword:00000000
+#TaskbarAlignLeft|Barra de tarefas|Alinhar a barra de tarefas à esquerda|22000|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"TaskbarAl"=dword:00000000
+#HideSearchTb|Barra de tarefas|Ocultar ícone de pesquisa da barra de tarefas|22000|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Search]
+"SearchboxTaskbarMode"=dword:00000000
+#ShowSearchIconTb|Barra de tarefas|Mostrar ícone de pesquisa na barra de tarefas|22000|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Search]
+"SearchboxTaskbarMode"=dword:00000001
+#ShowSearchLabelTb|Barra de tarefas|Mostrar ícone de pesquisa com rótulo na barra de tarefas|22000|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Search]
+"SearchboxTaskbarMode"=dword:00000003
+#ShowSearchBoxTb|Barra de tarefas|Mostrar caixa de pesquisa na barra de tarefas|22000|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Search]
+"SearchboxTaskbarMode"=dword:00000002
+#HideTaskview|Barra de tarefas|Ocultar botão 'Visualização de tarefas' na barra de tarefas|22000|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"ShowTaskViewButton"=dword:00000000
+#HideChat|Barra de tarefas|Ocultar ícone do Chat (Reunir agora) na barra de tarefas|0|22621
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"TaskbarMn"=dword:00000000
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer]
+"HideSCAMeetNow"=dword:00000001
+#DisableStorageSense|Sistema|Desabilitar limpeza automática de disco do Sensor de Armazenamento|22000|999999
+[HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy]
+"01"=dword:00000000
+#DisableStartupDelay|Sistema|Desabilitar o atraso dos aplicativos de inicialização|0|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize]
+"Startupdelayinmsec"=dword:00000000
+"WaitForIdleState"=dword:00000000
+#DisableEdgeStartup|Navegadores|Impedir que o Microsoft Edge inicie em segundo plano com o Windows|0|999999
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge]
+"StartupBoostEnabled"=dword:00000000
+"BackgroundModeEnabled"=dword:00000000
+#DisableFastStartup|Sistema|Desabilitar inicialização rápida|0|999999
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager\Power]
+"HiberbootEnabled"=dword:00000000
+#DisableLockScreen|Sistema|Desabilitar a tela de bloqueio|0|999999
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\Personalization]
+"NoLockScreen"=dword:00000001
+#DisableBitlockerAutoEncryption|Sistema|Desabilitar criptografia automática de dispositivos do BitLocker|22000|999999
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\BitLocker]
+"PreventDeviceEncryption"=dword:00000001
+#DisableModernStandbyNetworking|Sistema|Desabilitar conectividade de rede do Modern Standby|22000|999999
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Power\PowerSettings\f15576e8-98b7-4186-b944-eafa664402d9]
+"ACSettingIndex"=dword:00000000
+"DCSettingIndex"=dword:00000000
+#EnableEndTask|Barra de tarefas|Mostrar opção 'Finalizar tarefa' no menu de contexto da barra de tarefas|22631|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings]
+"TaskbarEndTask"=dword:00000001
+#EnableLastActiveClick|Barra de tarefas|Abrir a última janela ativa ao clicar em um app da barra de tarefas|22000|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"LastActiveClick"=dword:00000001
+#CombineTaskbarAlways|Barra de tarefas|Sempre combinar botões da barra de tarefas e ocultar rótulos na tela principal|22000|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"TaskbarGlomLevel"=dword:00000000
+#CombineMMTaskbarAlways|Barra de tarefas|Sempre combinar botões da barra de tarefas e ocultar rótulos em telas secundárias|22000|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"MMTaskbarGlomLevel"=dword:00000000
+#CombineTaskbarWhenFull|Barra de tarefas|Combinar botões da barra de tarefas e ocultar rótulos quando a barra estiver cheia na tela principal|22000|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"TaskbarGlomLevel"=dword:00000001
+#CombineMMTaskbarWhenFull|Barra de tarefas|Combinar botões da barra de tarefas e ocultar rótulos quando a barra estiver cheia em telas secundárias|22000|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"MMTaskbarGlomLevel"=dword:00000001
+#CombineTaskbarNever|Barra de tarefas|Nunca combinar botões da barra de tarefas e mostrar rótulos na tela principal|22000|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"TaskbarGlomLevel"=dword:00000002
+#CombineMMTaskbarNever|Barra de tarefas|Nunca combinar botões da barra de tarefas e mostrar rótulos em telas secundárias|22000|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"MMTaskbarGlomLevel"=dword:00000002
+#MMTaskbarModeAll|Barra de tarefas|Mostrar ícones de apps em todas as barras de tarefas|22000|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"MMTaskbarMode"=dword:00000000
+#MMTaskbarModeMainActive|Barra de tarefas|Mostrar ícones de apps na barra principal e na barra onde a janela está aberta|22000|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"MMTaskbarMode"=dword:00000001
+#MMTaskbarModeActive|Barra de tarefas|Mostrar ícones de apps apenas na barra de tarefas onde a janela está aberta|22000|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"MMTaskbarMode"=dword:00000002
+#ExplorerToHome|Explorador de Arquivos|Alterar o local padrão de abertura do Explorador de Arquivos para 'Início'|0|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"LaunchTo"=dword:00000002
+#ExplorerToThisPC|Explorador de Arquivos|Alterar o local padrão de abertura do Explorador de Arquivos para 'Este Computador'|0|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"LaunchTo"=dword:00000001
+#ExplorerToDownloads|Explorador de Arquivos|Alterar o local padrão de abertura do Explorador de Arquivos para 'Downloads'|0|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"LaunchTo"=dword:00000003
+#ExplorerToOneDrive|Explorador de Arquivos|Alterar o local padrão de abertura do Explorador de Arquivos para 'OneDrive'|0|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"LaunchTo"=dword:00000004
+#ShowKnownFileExt|Explorador de Arquivos|Mostrar extensões de arquivo para tipos de arquivo conhecidos|0|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"HideFileExt"=dword:00000000
+#ShowHiddenFolders|Explorador de Arquivos|Mostrar arquivos, pastas e unidades ocultos|0|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"Hidden"=dword:00000001
+#HideDupliDrive|Explorador de Arquivos|Ocultar entradas duplicadas de unidades removíveis|0|999999
+[-HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace\DelegateFolders\{F5FB2C77-0E2F-4A16-A381-3E560C68BC83}]
+#HideHome|Explorador de Arquivos|Ocultar 'Início' do painel de navegação|22000|999999
+[HKEY_CURRENT_USER\Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}]
+@="CLSID_MSGraphHomeFolder"
+"System.IsPinnedToNameSpaceTree"=dword:00000000
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowHome]
+"CheckedValue"=dword:00000001
+"DefaultValue"=dword:00000000
+"HKeyRoot"=dword:80000001
+"Id"=dword:0000000d
+"RegPath"="Software\\Classes\\CLSID\\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}"
+"Text"="Show Home"
+"Type"="checkbox"
+"UncheckedValue"=dword:00000000
+"ValueName"="System.IsPinnedToNameSpaceTree"
+#HideGallery|Explorador de Arquivos|Ocultar 'Galeria' do painel de navegação|22000|999999
+[HKEY_CURRENT_USER\Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}]
+"System.IsPinnedToNameSpaceTree"=dword:00000000
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowGallery]
+"CheckedValue"=dword:00000001
+"DefaultValue"=dword:00000000
+"HKeyRoot"=dword:80000001
+"Id"=dword:0000000d
+"RegPath"="Software\\Classes\\CLSID\\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}"
+"Text"="Show Gallery"
+"Type"="checkbox"
+"UncheckedValue"=dword:00000000
+"ValueName"="System.IsPinnedToNameSpaceTree"
+#DisableTransparency|Aparência|Desabilitar efeitos de transparência|0|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize]
+"EnableTransparency"=dword:00000000
+#DisableAnimations|Aparência|Desabilitar animações e efeitos visuais|0|999999
+[HKEY_CURRENT_USER\Control Panel\Desktop]
+"UserPreferencesMask"=hex:90,12,07,80,10,00,00,00
+#DisableUpdateASAP|Atualização do Windows|Impedir que receba atualizações assim que estiverem disponíveis|0|999999
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings]
+"IsContinuousInnovationOptedIn"=dword:00000000
+#PreventUpdateAutoReboot|Atualização do Windows|Impedir reinicializações automáticas após atualizações enquanto conectado|0|999999
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU]
+"NoAutoRebootWithLoggedOnUsers"=dword:00000001
+"AUOptions"=dword:00000004
+#DisableDriverUpdates|Atualização do Windows|Desativar atualizações de drivers pelo Windows Update|0|999999
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate]
+"ExcludeWUDriversInQualityUpdate"=dword:00000001
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching]
+"SearchOrderConfig"=dword:00000003
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\WindowsUpdate\UpdatePolicy\PolicyState]
+"ExcludeWUDrivers"=dword:00000001
+#DisableDeliveryOptimization|Atualização do Windows|Desabilitar compartilhamento de atualizações baixadas com outros PCs|0|999999
+[HKEY_USERS\S-1-5-20\Software\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Settings]
+"DownloadMode"=dword:00000000
+#DisableDeviceAutoAppDownload|Atualização do Windows|Impedir a instalação automática de apps de dispositivos e fabricantes|0|999999
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\Device Metadata]
+"PreventDeviceMetadataFromNetwork"=dword:00000001
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Device Installer]
+"DisableCoInstallers"=dword:00000001
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager]
+"DisableWpbtExecution"=dword:00000001
+#HideOnedrive|Explorador de Arquivos|Ocultar 'OneDrive' do painel de navegação|0|999999
+[HKEY_CURRENT_USER\Software\Classes\CLSID\{018D5C66-4533-4307-9B53-224DE2ED1FE6}]
+"System.IsPinnedToNameSpaceTree"=dword:00000000
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowOneDrive]
+"CheckedValue"=dword:00000001
+"DefaultValue"=dword:00000000
+"HKeyRoot"=dword:80000001
+"Id"=dword:0000000d
+"RegPath"="Software\\Classes\\CLSID\\{018D5C66-4533-4307-9B53-224DE2ED1FE6}"
+"Text"="Show OneDrive"
+"Type"="checkbox"
+"UncheckedValue"=dword:00000000
+"ValueName"="System.IsPinnedToNameSpaceTree"
+#Hide3dObjects|Explorador de Arquivos|Ocultar pasta 'Objetos 3D' em 'Este Computador'|0|21999
+[-HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{0DB7E03F-FC29-4DC6-9020-FF41B59E513A}]
+[-HKEY_LOCAL_MACHINE\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{0DB7E03F-FC29-4DC6-9020-FF41B59E513A}]
+#HideMusic|Explorador de Arquivos|Ocultar pasta 'Músicas' em 'Este Computador'|0|21999
+[-HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{3dfdf296-dbec-4fb4-81d1-6a3438bcf4de}]
+[-HKEY_LOCAL_MACHINE\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{3dfdf296-dbec-4fb4-81d1-6a3438bcf4de}]
+#AddFoldersToThisPC|Explorador de Arquivos|Adicionar pastas comuns de volta à página 'Este Computador'|22000|999999
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}]
+"HideIfEnabled"=-
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}]
+"HiddenByDefault"=dword:00000000
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{d3162b92-9365-467a-956b-92703aca08af}]
+"HideIfEnabled"=-
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{d3162b92-9365-467a-956b-92703aca08af}]
+"HiddenByDefault"=dword:00000000
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{088e3905-0323-4b02-9826-5d99428e115f}]
+"HideIfEnabled"=-
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{088e3905-0323-4b02-9826-5d99428e115f}]
+"HiddenByDefault"=dword:00000000
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{3dfdf296-dbec-4fb4-81d1-6a3438bcf4de}]
+"HideIfEnabled"=-
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{1CF1260C-4DD0-4ebb-811F-33C572699FDE}]
+"HiddenByDefault"=dword:00000000
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{3dfdf296-dbec-4fb4-81d1-6a3438bcf4de}]
+"HiddenByDefault"=dword:00000000
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{24ad3ad4-a569-4530-98e1-ab02f9417aa8}]
+"HideIfEnabled"=-
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{24ad3ad4-a569-4530-98e1-ab02f9417aa8}]
+"HiddenByDefault"=dword:00000000
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{f86fa3ab-70d2-4fc7-9c99-fcbf05467f3a}]
+"HideIfEnabled"=-
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{f86fa3ab-70d2-4fc7-9c99-fcbf05467f3a}]
+"HiddenByDefault"=dword:00000000
+#HideIncludeInLibrary|Explorador de Arquivos|Ocultar opção 'Incluir na biblioteca' no menu de contexto|0|21999
+[-HKEY_CLASSES_ROOT\Folder\ShellEx\ContextMenuHandlers\Library Location]
+[-HKEY_LOCAL_MACHINE\SOFTWARE\Classes\Folder\ShellEx\ContextMenuHandlers\Library Location]
+#HideGiveAccessTo|Explorador de Arquivos|Ocultar opção 'Dar acesso a' no menu de contexto|0|21999
+[-HKEY_CLASSES_ROOT\*\shellex\ContextMenuHandlers\Sharing]
+[-HKEY_CLASSES_ROOT\Directory\Background\shellex\ContextMenuHandlers\Sharing]
+[-HKEY_CLASSES_ROOT\Directory\shellex\ContextMenuHandlers\Sharing]
+[-HKEY_CLASSES_ROOT\Drive\shellex\ContextMenuHandlers\Sharing]
+[-HKEY_CLASSES_ROOT\LibraryFolder\background\shellex\ContextMenuHandlers\Sharing]
+[-HKEY_CLASSES_ROOT\UserLibraryFolder\shellex\ContextMenuHandlers\Sharing]
+#HideShare|Explorador de Arquivos|Ocultar opção 'Compartilhar' no menu de contexto|0|21999
+[-HKEY_CLASSES_ROOT\*\shellex\ContextMenuHandlers\ModernSharing]
+#DisableExplorerPreloading|Explorador de Arquivos|Desativar o pré-carregamento do Explorador de Arquivos|26100|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]
+"ShouldPrelaunchFileExplorer"=dword:00000000
+#DisableBraveBloat|Navegadores|Desabilitar bloat no navegador Brave (IA, Crypto, etc.)|0|999999
+[HKEY_LOCAL_MACHINE\Software\Policies\BraveSoftware\Brave]
+"BraveVPNDisabled"=dword:00000001
+"BraveWalletDisabled"=dword:00000001
+"BraveAIChatEnabled"=dword:00000000
+"BraveRewardsDisabled"=dword:00000001
+"BraveTalkDisabled"=dword:00000001
+"BraveNewsDisabled"=dword:00000001
+#ShowDriveLettersFirst|Explorador de Arquivos|Mostrar letras de unidade antes da etiqueta da unidade|0|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer]
+"ShowDriveLettersFirst"=dword:00000004
+#ShowDriveLettersLast|Explorador de Arquivos|Mostrar letras de unidade após a etiqueta da unidade|0|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer]
+"ShowDriveLettersFirst"=dword:00000000
+#ShowNetworkDriveLettersFirst|Explorador de Arquivos|Mostrar letras de unidade de rede antes da etiqueta da unidade|0|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer]
+"ShowDriveLettersFirst"=dword:00000001
+#HideDriveLetters|Explorador de Arquivos|Ocultar todas as letras de unidade|0|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer]
+"ShowDriveLettersFirst"=dword:00000002
+#StartAllAppsCategory|Menu Iniciar|Mostrar Todos os Apps em visualização por categoria (Padrão)|26200|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Start]
+"AllAppsViewMode"=dword:00000000
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer]
+"NoStartMenuMorePrograms"=-
+#StartAllAppsGrid|Menu Iniciar|Mostrar Todos os Apps em visualização em grade|26200|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Start]
+"AllAppsViewMode"=dword:00000001
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer]
+"NoStartMenuMorePrograms"=-
+#StartAllAppsList|Menu Iniciar|Mostrar Todos os Apps em visualização em lista|26200|999999
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Start]
+"AllAppsViewMode"=dword:00000002
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer]
+"NoStartMenuMorePrograms"=-
+'@
+$global:FxApps = 'Clipchamp.Clipchamp,Microsoft.3DBuilder,Microsoft.549981C3F5F10,Microsoft.BingFinance,Microsoft.BingFoodAndDrink,Microsoft.BingHealthAndFitness,Microsoft.BingNews,Microsoft.BingSports,Microsoft.BingTranslator,Microsoft.BingTravel,Microsoft.BingWeather,XP9CXNGPPJ97XX,Microsoft.Copilot,ARP\Machine\X86\Microsoft Copilot,Microsoft.Windows.AIHub,Microsoft.PCManager,Microsoft.MicrosoftPCManager,Microsoft.Getstarted,Microsoft.Messaging,Microsoft.Microsoft3DViewer,Microsoft.MicrosoftJournal,Microsoft.MicrosoftOfficeHub,Microsoft.MicrosoftPowerBIForWindows,Microsoft.MicrosoftSolitaireCollection,Microsoft.MicrosoftStickyNotes,Microsoft.MixedReality.Portal,Microsoft.NetworkSpeedTest,Microsoft.Office.OneNote,Microsoft.Office.Sway,Microsoft.OneConnect,Microsoft.Print3D,Microsoft.PowerAutomateDesktop,Microsoft.SkypeApp,Microsoft.Todos,Microsoft.Windows.DevHome,Microsoft.WindowsAlarms,Microsoft.WindowsFeedbackHub,Microsoft.WindowsMaps,Microsoft.WindowsSoundRecorder,Microsoft.XboxApp,Microsoft.ZuneVideo,MicrosoftCorporationII.MicrosoftFamily,MicrosoftCorporationII.QuickAssist,MicrosoftTeams,MSTeams,ACGMediaPlayer,ActiproSoftwareLLC,AdobeSystemsIncorporated.AdobePhotoshopExpress,Amazon.com.Amazon,AmazonVideo.PrimeVideo,Asphalt8Airborne,Asphalt8AirborneWP,AutodeskSketchBook,CaesarsSlotsFreeCasino,COOKINGFEVER,CyberLinkMediaSuiteEssentials,DisneyMagicKingdoms,Disney.37853FC22B2CE,DrawboardPDF,Duolingo-LearnLanguagesforFree,FACEBOOK.FACEBOOK,FarmVille2CountryEscape,Flipboard,HiddenCity,HiddenCityMysteryofShadows,HULULLC.HULUPLUS,iHeartRadio,Facebook.Instagram,Facebook.InstagramBeta,king.com.BubbleWitch3Saga,king.com.CandyCrushSaga,king.com.CandyCrushSodaSaga,LinkedInforWindows,MarchofEmpires,4DF9E0F8.Netflix,NYTCrossword,OneCalendar,PandoraMediaInc,PhototasticCollage,PicsArt-PhotoStudio,PolarrPhotoEditorAcademicEdition,flaregamesGmbH.RoyalRevolt,flaregamesGmbH.RoyalRevolt2,Sidia.LiveWallpaper,SlingTV,SpotifyAB.SpotifyMusic,BytedancePte.Ltd.TikTok,TuneInRadio,WinZipUniversal,Microsoft.People,Microsoft.windowscommunicationsapps' -split ','
+
+function global:Get-FxItems {
+    $build = [Environment]::OSVersion.Version.Build; $item = $null
+    $all = foreach ($line in ($global:FxData -split '\r?\n')) {
+        if ($line.StartsWith('#')) {
+            if ($item) { $item }
+            $p = $line.Substring(1).Split('|')
+            $item = [pscustomobject]@{ Cat=$p[1]; Label=$p[2]; Min=[int]$p[3]; Max=[int]$p[4]; Reg=(New-Object Collections.ArrayList) }
+        } elseif ($item) { [void]$item.Reg.Add($line) }
+    }
+    @($all) + $item | Where-Object { $build -ge $_.Min -and $build -le $_.Max }
+}
+
+# monta um .reg que devolve os valores atuais; é gravado antes de qualquer mudança
+function global:Get-FxUndo($Lines, $Dir) {
+    $key = $null
+    foreach ($l in $Lines) {
+        if ($l -match '^\[(-?)(.+)\]$') {
+            $key = $Matches[2]; $gone = $Matches[1]
+            if (Test-Path -LiteralPath "Registry::$key") {
+                if ($gone) { $tmp = Join-Path $Dir 'key.tmp'; & reg.exe export $key $tmp /y | Out-Null; Get-Content -LiteralPath $tmp | Select-Object -Skip 1 }
+                else { "[$key]" }
+            } elseif (-not $gone) { "[$key]" }
+        } elseif ($key -and $l -match '^(@|"((?:[^"\\]|\\.)*)")=') {
+            $token = $Matches[1]; $name = if ($token -eq '@') { '' } else { $Matches[2] -replace '\\(.)', '$1' }
+            $k = Get-Item -LiteralPath "Registry::$key" -ErrorAction SilentlyContinue
+            if (-not $k -or $k.GetValueNames() -notcontains $name) { "$token=-"; continue }
+            $v = $k.GetValue($name, $null, 'DoNotExpandEnvironmentNames')
+            switch ("$($k.GetValueKind($name))") {
+                'DWord'  { '{0}=dword:{1:x8}' -f $token, $v }
+                'String' { '{0}="{1}"' -f $token, ($v -replace '\\', '\\' -replace '"', '\"') }
+                'Binary' { '{0}=hex:{1}' -f $token, (($v | ForEach-Object { $_.ToString('x2') }) -join ',') }
+                'QWord'  { '{0}=hex(b):{1}' -f $token, (([BitConverter]::GetBytes([long]$v) | ForEach-Object { $_.ToString('x2') }) -join ',') }
+                default  { $t = if ("$($k.GetValueKind($name))" -eq 'MultiString') { 7 } else { 2 }
+                           $s = if ($t -eq 7) { ($v -join [char]0) + [char]0 + [char]0 } else { "$v" + [char]0 }
+                           '{0}=hex({1}):{2}' -f $token, $t, (([Text.Encoding]::Unicode.GetBytes($s) | ForEach-Object { $_.ToString('x2') }) -join ',') }
+            }
+        }
+    }
+}
+
+function global:Import-FxReg($File) {
+    $p = Start-Process reg.exe -ArgumentList "import `"$File`"" -Verb RunAs -Wait -PassThru
+    if ($p.ExitCode -ne 0) { throw 'O Windows recusou parte das alterações.' }
+}
+
+function global:Invoke-FxApply {
+    $items = @($global:FxBoxes | Where-Object { $_.IsChecked -and $_.Tag.Reg } | ForEach-Object { $_.Tag })
+    $apps = @($global:FxBoxes | Where-Object { $_.IsChecked -and $_.Tag.App } | ForEach-Object { $_.Tag.App })
+    if (-not ($items.Count + $apps.Count)) { Set-UiStatus 'Marque ao menos um item.'; return }
+    if ([Windows.MessageBox]::Show("Aplicar $($items.Count) ajuste(s) e remover $($apps.Count) app(s)?`r`n`r`nAjustes podem ser desfeitos. Apps removidos só voltam pela Microsoft Store.", 'Faxina CEBEP', 'YesNo', 'Warning') -ne 'Yes') { return }
+    try {
+        $dir = Join-Path $global:AppData 'faxina'; New-Item -ItemType Directory $dir -Force | Out-Null
+        if ($items.Count) {
+            $head = 'Windows Registry Editor Version 5.00'
+            $lines = @($items | ForEach-Object { $_.Reg })
+            $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+            Set-Content (Join-Path $dir "desfazer-$stamp.reg") (@($head) + @(Get-FxUndo $lines $dir)) -Encoding Unicode
+            $apply = Join-Path $dir 'aplicar.reg'
+            Set-Content $apply (@($head) + $lines) -Encoding Unicode
+            Import-FxReg $apply
+        }
+        foreach ($a in $apps) { Get-AppxPackage -Name $a | Remove-AppxPackage -ErrorAction Stop }
+        [void][Windows.MessageBox]::Show('Faxina concluída. Reinicie o PC para aplicar tudo.', 'Faxina CEBEP')
+    } catch { [void][Windows.MessageBox]::Show($_.Exception.Message, 'Faxina CEBEP', 'OK', 'Error') }
+    Show-Page 'faxina'
+}
+
+function global:Invoke-FxUndo {
+    $last = Get-ChildItem (Join-Path $global:AppData 'faxina') -Filter 'desfazer-*.reg' -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 1
+    if (-not $last) { Set-UiStatus 'Não há faxina para desfazer.'; return }
+    if ([Windows.MessageBox]::Show('Desfazer os ajustes da última faxina?', 'Faxina CEBEP', 'YesNo', 'Question') -ne 'Yes') { return }
+    try { Import-FxReg $last.FullName; Remove-Item -LiteralPath $last.FullName; Set-UiStatus 'Ajustes desfeitos. Reinicie o PC.' }
+    catch { [void][Windows.MessageBox]::Show($_.Exception.Message, 'Faxina CEBEP', 'OK', 'Error') }
+}
+
+function global:Add-FxGroup($Title, $Entries) {
+    $card = New-Object Windows.Controls.Border -Property @{ CornerRadius='14'; Padding='18,14'; Margin='0,0,14,14'; Width=390; BorderThickness='1'; VerticalAlignment='Top'; Background=(Col '#CC17110D'); BorderBrush=(Col '#40E2B45C') }
+    $stack = New-Object Windows.Controls.StackPanel; $card.Child = $stack
+    [void](New-Text $stack $Title 17 (Col '#E2B45C') '0,0,0,8')
+    foreach ($e in $Entries) {
+        $box = New-Object Windows.Controls.CheckBox -Property @{ Tag=$e; Margin='0,4'; Foreground=(Col '#F5EFE6'); Cursor='Hand' }
+        $box.Content = New-Object Windows.Controls.TextBlock -Property @{ Text=$e.Label; TextWrapping='Wrap'; MaxWidth=320 }
+        [void]$stack.Children.Add($box); [void]$global:FxBoxes.Add($box)
+    }
+    $card.Add_MouseEnter({ param($s) $s.BorderBrush = (Col '#E2B45C'); $s.Effect = New-Object Windows.Media.Effects.DropShadowEffect -Property @{ Color=[Windows.Media.Colors]::Goldenrod; BlurRadius=22; ShadowDepth=0; Opacity=0.45 } })
+    $card.Add_MouseLeave({ param($s) $s.BorderBrush = (Col '#40E2B45C'); $s.Effect = $null })
+    [void]$global:FxWrap.Children.Add($card)
+}
+
+function global:Show-FaxinaPage {
+    $global:FxBoxes = New-Object Collections.ArrayList
+    $hero = New-Object Windows.Controls.Border -Property @{ CornerRadius='18'; Padding='26,20'; Margin='0,0,0,14' }
+    $hero.Background = New-Object Windows.Media.LinearGradientBrush ([Windows.Media.ColorConverter]::ConvertFromString('#B3132B')), ([Windows.Media.ColorConverter]::ConvertFromString('#2A0A0E')), 20
+    $h = New-Object Windows.Controls.StackPanel; $hero.Child = $h
+    [void](New-Text $h '★ FAXINA CEBEP' 30 (Col '#FFE3A6') '0')
+    [void](New-Text $h 'Deixe o Windows do seu jeito: menos anúncios, menos rastreio, menos peso.' 14 (Col '#F5EFE6') '0,4,0,12')
+    $bar = New-Object Windows.Controls.WrapPanel; [void]$h.Children.Add($bar)
+    [void](New-Btn $bar 'Privacidade' { foreach ($b in $global:FxBoxes) { if ($b.Tag.Cat -match 'Priv') { $b.IsChecked = $true } } })
+    [void](New-Btn $bar 'Sem IA' { foreach ($b in $global:FxBoxes) { if ($b.Tag.Cat -match '^(IA|AI|Intelig)') { $b.IsChecked = $true } } })
+    [void](New-Btn $bar 'Limpar seleção' { foreach ($b in $global:FxBoxes) { $b.IsChecked = $false } })
+    [void](New-Btn $bar 'Aplicar marcados' { Invoke-FxApply })
+    [void](New-Btn $bar 'Desfazer última' { Invoke-FxUndo })
+    [void]$global:Body.Children.Add($hero)
+    $global:FxWrap = New-Object Windows.Controls.WrapPanel; [void]$global:Body.Children.Add($global:FxWrap)
+    Get-FxItems | Group-Object Cat | ForEach-Object { Add-FxGroup $_.Name $_.Group }
+    $found = @(Get-AppxPackage | Where-Object { $global:FxApps -contains $_.Name } | Sort-Object Name | ForEach-Object { [pscustomobject]@{ Cat='Apps'; Label=($_.Name -replace '^[^.]+\.', ''); App=$_.Name } })
+    if ($found.Count) { Add-FxGroup 'Apps para remover' $found }
+    Start-Anim $global:FxWrap ([Windows.UIElement]::OpacityProperty) 0 1 0.5
+}
+
 function global:Show-WindowsView {
     $wrap = New-Wrap
     $items = @(
@@ -1186,8 +2025,19 @@ function global:Show-WindowsView {
     }
     $buttons += @{T='Código-fonte'; A={ Show-OpenUrl 'https://github.com/topgrade-rs/topgrade' }}
     [void](New-Tile $wrap 'Topgrade' $state 'Atualiza vários programas de uma vez, pelo terminal.' $buttons)
-    [void](New-Tile $wrap 'Whisk' 'Só para Windows 11 ARM64' 'Alt+Tab alternativo feito em Rust. Projeto em fase inicial.' @(
-        @{T='Site oficial'; A={ Show-OpenUrl 'https://github.com/Arunjay4213/whisk' }}))
+    if (Get-SwitcherPath) {
+        $state = 'Instalado'
+        $buttons = @(
+            @{T='Desinstalar'; A={ Uninstall-Switcher }},
+            @{T='Abrir'; A={ Install-Switcher }})
+    } else {
+        $state = 'Terceiros, código aberto (MIT)'
+        $buttons = @(@{T='Instalar'; A={ Install-Switcher }})
+    }
+    $buttons += @{T='Código-fonte'; A={ Show-OpenUrl 'https://github.com/sigoden/window-switcher' }}
+    [void](New-Tile $wrap 'Window Switcher' $state 'Alt+Tab alternativo feito em Rust, leve, para Windows x64.' $buttons)
+    [void](New-Tile $wrap 'Faxina CEBEP' 'Feito pelo CEBEP' 'Desliga anúncios e sugestões do Windows e remove apps que você não usa.' @(
+        @{T='Abrir'; A={ Show-Page 'faxina' }}))
 }
 
 function global:Show-CleanupView {
@@ -1198,7 +2048,7 @@ function global:Show-CleanupView {
         $size = New-Text $stack 'Tamanho ainda não analisado' 22 (Col '#E2B45C') '0,8,0,0'
         [void](New-Btn $stack 'Analisar' { $size.Text = Format-Bytes (Get-FolderSizeSafe -Path $path) }.GetNewClosure())
         [void](New-Btn $stack 'Limpar' {
-            if ([Windows.MessageBox]::Show("$path`r`n`r`n$warn`r`n`r`nApagar o conteúdo?", 'Confirmar limpeza', 'YesNo', 'Warning') -ne 'Yes') { return }
+            if ([Windows.MessageBox]::Show("$path`r`n`r`n$warn`r`n`r`nSerão liberados até $(Format-Bytes (Get-FolderSizeSafe -Path $path)).`r`nApagar o conteúdo?", 'Confirmar limpeza', 'YesNo', 'Warning') -ne 'Yes') { return }
             [int64]$files = 0; [int64]$bytes = 0; [int64]$skipped = 0
             Clear-FolderContentsSafe -Path $path -DeletedFiles ([ref]$files) -DeletedBytes ([ref]$bytes) -Skipped ([ref]$skipped)
             $size.Text = "Liberado: $(Format-Bytes $bytes)"
@@ -1330,11 +2180,12 @@ function global:Show-Page {
         'runtimes' { Show-RuntimesView }
         'windows' { Show-WindowsView }
         'cleanup' { Show-CleanupView }
+        'faxina' { Show-FaxinaPage }
         'optimize' { Show-OptimizeView }
     }
 }
 
-foreach ($n in @(@('home','Início',0xE80F), @('runtimes','Runtimes',0xE896), @('windows','Essenciais',0xE71D), @('cleanup','Limpeza',0xE74D), @('optimize','Otimização',0xE713), @('monitor','Monitor',0xE9D9), @('games','Jogos',0xE7FC), @('tools','Ferramentas',0xE90F))) {
+foreach ($n in @(@('home','Início',0xE80F), @('runtimes','Runtimes',0xE896), @('windows','Essenciais',0xE71D), @('cleanup','Limpeza',0xE74D), @('faxina','Faxina CEBEP',0xE735), @('optimize','Otimização',0xE713), @('monitor','Monitor',0xE9D9), @('games','Jogos',0xE7FC), @('tools','Ferramentas',0xE90F))) {
     $key = $n[0]
     $row = New-Object Windows.Controls.StackPanel; $row.Orientation = 'Horizontal'
     $icon = New-Text $row ([string][char]$n[2]) 18 (Col '#E2B45C') '0,0,12,0'; $icon.FontFamily = 'Segoe MDL2 Assets'
@@ -1396,7 +2247,7 @@ function global:Show-CleanupView {
         Start-Count $total $sum; Set-UiStatus 'Análise concluída.'
     }.GetNewClosure() (Col '#B3132B'))
     [void](New-Btn $stack 'Esvaziar Lixeira' {
-        if ([Windows.MessageBox]::Show('Apagar definitivamente os itens da Lixeira?', 'CEBEP', 'YesNo', 'Warning') -eq 'Yes') {
+        if ([Windows.MessageBox]::Show("Apagar definitivamente os itens da Lixeira ($(Format-Bytes (Get-RecycleSize)))?", 'CEBEP', 'YesNo', 'Warning') -eq 'Yes') {
             try { Clear-RecycleBin -Force -ErrorAction Stop; Set-UiStatus 'Lixeira esvaziada.' } catch { Set-UiStatus $_.Exception.Message }
         }
     })
@@ -1897,8 +2748,11 @@ if (-not $global:Lang) { $global:Lang = (Get-UICulture).TwoLetterISOLanguageName
 if ($global:Lang -notin 'pt', 'en', 'ru') { $global:Lang = 'en' }
 $global:Table = @'
 Início|Home|Главная
-Só para Windows 11 ARM64|Windows 11 ARM64 only|Только Windows 11 ARM64
-Alt+Tab alternativo feito em Rust. Projeto em fase inicial.|Alternative Alt+Tab built in Rust. Early-stage project.|Альтернативный Alt+Tab на Rust. Проект на ранней стадии.
+Alt+Tab alternativo feito em Rust, leve, para Windows x64.|Lightweight alternative Alt+Tab built in Rust, for Windows x64.|Лёгкий альтернативный Alt+Tab на Rust для Windows x64.
+Terceiros, código aberto (MIT)|Third party, open source (MIT)|Сторонняя программа, открытый код (MIT)
+Instalando o Window Switcher...|Installing Window Switcher...|Установка Window Switcher...
+Desinstalando o Window Switcher...|Uninstalling Window Switcher...|Удаление Window Switcher...
+Window Switcher em execução.|Window Switcher is running.|Window Switcher запущен.
 Atualiza vários programas de uma vez, pelo terminal.|Updates many programs at once, in the terminal.|Обновляет много программ сразу, в терминале.
 Instalando o Topgrade...|Installing Topgrade...|Установка Topgrade...
 Simular|Dry run|Пробный запуск
@@ -1978,6 +2832,7 @@ Discos e arquivos|Disks and files|Диски и файлы
 Programas|Programs|Программы
 Atualizar programas|Update programs|Обновление программ
 Temperaturas|Temperatures|Температуры
+Leitura direta pelo CEBEP|Read directly by CEBEP|Читается самим CEBEP
 Assistente|Wizard|Помощник
 Arquivos duplicados|Duplicate files|Дубликаты файлов
 Tema de cores|Color theme|Цветовая тема
@@ -2212,7 +3067,7 @@ $Win.Add_Closing({ param($s, $e)
         if ([Windows.MessageBox]::Show('Há um download em andamento. Sair?', 'CEBEP', 'YesNo') -ne 'Yes') { $e.Cancel = $true } else { $global:CancelOperation = $true }
     }
 })
-$Win.Dispatcher.Add_UnhandledException({ param($s, $e) $e.Handled = $true; [void][Windows.MessageBox]::Show($e.Exception.Message, 'CEBEP') })
+$Win.Dispatcher.Add_UnhandledException({ param($s, $e) $e.Handled = $true; if (-not $global:Restarting) { Show-Notice 'Essa ação não funcionou' 'O app continua aberto. Se repetir, envie os detalhes ao suporte.' $e.Exception.Message } })
 # ---- Monitor: a coleta roda em segundo plano, a tela só desenha ----
 $global:SamplerScript = @'
 param($sync)
@@ -2231,6 +3086,7 @@ $sync.sheet = @(
     "BIOS: $((Get-CimInstance Win32_BIOS).SMBIOSBIOSVersion)"
     "RAM: $([Math]::Round((Get-CimInstance Win32_PhysicalMemory | Measure-Object Capacity -Sum).Sum / 1GB)) GB"
     "GPU: $($video.Name)") -join "`n"
+$temps = @(); $hwView = $null
 $oldDown = $null; $oldUp = $null; $watch = [Diagnostics.Stopwatch]::StartNew(); $tick = 0; $top = @(); $volumes = @()
 while ($sync.run) {
     $start = $watch.Elapsed.TotalMilliseconds
@@ -2248,10 +3104,10 @@ while ($sync.run) {
         $d.uptime = (Get-Date) - $os.LastBootUpTime
     }
     $d.gpuName = "$($video.Name)"
-    $line = if ($smi) { & $smi --query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total,clocks.gr,power.draw,fan.speed --format=csv,noheader,nounits | Select-Object -First 1 }
+    $line = if ($smi) { & $smi --query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total,clocks.gr,power.draw,fan.speed,temperature.memory --format=csv,noheader,nounits | Select-Object -First 1 }
     if ($line) {
         $f = $line -split ','
-        $d.gpuName = $f[0].Trim(); $d.temp = num $f[1]; $d.gpu = num $f[2]; $d.clockGpu = num $f[5]; $d.power = num $f[6]; $d.fan = num $f[7]
+        $d.gpuName = $f[0].Trim(); $d.temp = num $f[1]; $d.gpu = num $f[2]; $d.clockGpu = num $f[5]; $d.power = num $f[6]; $d.fan = num $f[7]; $d.vramTemp = num $f[8]
         $d.vramUsed = (num $f[3]) * 1MB; $d.vramTotal = (num $f[4]) * 1MB
     } else {
         # AMD e Intel: contadores do próprio Windows (sem temperatura)
@@ -2278,6 +3134,32 @@ while ($sync.run) {
         $c = $io | Where-Object { $_.Name -eq $v.DeviceID }
         @{ name = $v.DeviceID; size = [double]$v.Size; free = [double]$v.FreeSpace; busy = [Math]::Max(0.0, [Math]::Min(100.0, 100.0 - [double]$c.PercentIdleTime)); read = [double]$c.DiskReadBytesPersec; write = [double]$c.DiskWriteBytesPersec }
     })
+    # temperatura do processador e dos discos: vem do leitor do próprio CEBEP (memória compartilhada)
+    $hw = $null; $d.hwError = $null
+    try {
+        if (-not $hwView) { $hwView = [IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting("Local\CEBEP-Temp-$PID").CreateViewAccessor() }
+        $length = $hwView.ReadInt32(0)
+        if ($length -gt 0 -and $length -lt 8000) {
+            $bytes = New-Object byte[] $length; [void]$hwView.ReadArray(4, $bytes, 0, $length)
+            $message = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+            if ($message.error) { $d.hwError = $message.error }
+            elseif (([DateTime]::UtcNow.Ticks - [long]$message.t) -lt 100000000) { $hw = $message }
+        }
+    } catch {}
+    if ($tick % 3 -eq 0 -or $hw) {
+        $temps = @()
+        if ($hw) { $temps += @{ name = 'Processador'; value = [double]$hw.cpu } }
+        else {
+            # sem o leitor: zona térmica do Windows (aproximada; nem todo PC informa)
+            $zones = @(Get-CimInstance Win32_PerfFormattedData_Counters_ThermalZoneInformation | ForEach-Object { [double]$_.Temperature - 273.15 } | Where-Object { $_ -gt 1 -and $_ -lt 125 })
+            if ($zones) { $temps += @{ name = 'Zona térmica do Windows (aproximada)'; value = [double]($zones | Measure-Object -Maximum).Maximum } }
+        }
+        if ($null -ne $d.temp) { $temps += @{ name = $d.gpuName; value = [double]$d.temp } }
+        if ($hw) { foreach ($disk in @($hw.disks)) { if ($disk) { $temps += @{ name = "$($disk.name)"; value = [double]$disk.value } } } }
+    }
+    $d.temps = @($temps)
+    $d.hw = [bool]$hw
+    $d.card = @{ cpu = $hw.cpu; gpu = $d.temp; ram = $null; vram = $d.vramTemp }
     $tick++; $d.id = $tick
     $sync.data = $d
     Start-Sleep -Milliseconds ([int][Math]::Max(100, 1000 - ($watch.Elapsed.TotalMilliseconds - $start)))
@@ -2285,8 +3167,8 @@ while ($sync.run) {
 '@
 $global:DashXaml = @'
 <Viewbox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Stretch="Uniform">
-<Grid Width="1240" Height="720" Background="#0B080D" TextElement.Foreground="#F5EFE6" TextElement.FontFamily="Bahnschrift, Segoe UI">
-<Grid.RowDefinitions><RowDefinition Height="46"/><RowDefinition Height="276"/><RowDefinition Height="178"/><RowDefinition Height="220"/></Grid.RowDefinitions>
+<Grid Width="1240" Height="874" Background="#0B080D" TextElement.Foreground="#F5EFE6" TextElement.FontFamily="Bahnschrift, Segoe UI">
+<Grid.RowDefinitions><RowDefinition Height="46"/><RowDefinition Height="310"/><RowDefinition Height="178"/><RowDefinition Height="220"/><RowDefinition Height="120"/></Grid.RowDefinitions>
 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
 <TextBlock Grid.ColumnSpan="6" Text="★ CEBEP  |  MONITOR" FontSize="24" FontWeight="Bold" Foreground="#E2B45C" Margin="14,8,0,0"/>
 <TextBlock x:Name="Clock" Grid.Column="6" Grid.ColumnSpan="6" FontSize="18" HorizontalAlignment="Right" Margin="0,12,14,0"/><Border Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="3" Margin="6" Padding="14,10" CornerRadius="14" Background="#F2141016" BorderBrush="#40E2B45C" BorderThickness="1">
@@ -2294,24 +3176,28 @@ $global:DashXaml = @'
 <Ellipse Stroke="#2AFFFFFF" StrokeThickness="14"/>
 <Ellipse x:Name="CpuRing" Stroke="#3DDC84" StrokeThickness="14" StrokeDashArray="0,1000" RenderTransformOrigin="0.5,0.5"><Ellipse.RenderTransform><RotateTransform Angle="-90"/></Ellipse.RenderTransform></Ellipse>
 <TextBlock x:Name="CpuValue" Text="--" FontSize="40" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/></Grid>
+<TextBlock x:Name="CpuTemp" Text="Temperatura: --" FontSize="21" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,0,0,4"/>
 <TextBlock x:Name="CpuInfo" Text="Lendo..." FontSize="17" HorizontalAlignment="Center"/>
 <TextBlock x:Name="CpuSub" Text=" " FontSize="12" Foreground="#B9AFA8" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis"/></StackPanel></Border><Border Grid.Row="1" Grid.Column="3" Grid.ColumnSpan="3" Margin="6" Padding="14,10" CornerRadius="14" Background="#F2141016" BorderBrush="#40E2B45C" BorderThickness="1">
 <StackPanel><TextBlock Text="PLACA DE VÍDEO" Foreground="#E2B45C" FontSize="14" FontWeight="Bold"/><Grid Width="156" Height="156" Margin="0,8,0,6">
 <Ellipse Stroke="#2AFFFFFF" StrokeThickness="14"/>
 <Ellipse x:Name="GpuRing" Stroke="#3DDC84" StrokeThickness="14" StrokeDashArray="0,1000" RenderTransformOrigin="0.5,0.5"><Ellipse.RenderTransform><RotateTransform Angle="-90"/></Ellipse.RenderTransform></Ellipse>
 <TextBlock x:Name="GpuValue" Text="--" FontSize="40" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/></Grid>
+<TextBlock x:Name="GpuTemp" Text="Temperatura: --" FontSize="21" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,0,0,4"/>
 <TextBlock x:Name="GpuInfo" Text="Lendo..." FontSize="17" HorizontalAlignment="Center"/>
 <TextBlock x:Name="GpuSub" Text=" " FontSize="12" Foreground="#B9AFA8" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis"/></StackPanel></Border><Border Grid.Row="1" Grid.Column="6" Grid.ColumnSpan="3" Margin="6" Padding="14,10" CornerRadius="14" Background="#F2141016" BorderBrush="#40E2B45C" BorderThickness="1">
 <StackPanel><TextBlock Text="MEMÓRIA RAM" Foreground="#E2B45C" FontSize="14" FontWeight="Bold"/><Grid Width="156" Height="156" Margin="0,8,0,6">
 <Ellipse Stroke="#2AFFFFFF" StrokeThickness="14"/>
 <Ellipse x:Name="RamRing" Stroke="#3DDC84" StrokeThickness="14" StrokeDashArray="0,1000" RenderTransformOrigin="0.5,0.5"><Ellipse.RenderTransform><RotateTransform Angle="-90"/></Ellipse.RenderTransform></Ellipse>
 <TextBlock x:Name="RamValue" Text="--" FontSize="40" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/></Grid>
+<TextBlock x:Name="RamTemp" Text=" " FontSize="21" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,0,0,4"/>
 <TextBlock x:Name="RamInfo" Text="Lendo..." FontSize="17" HorizontalAlignment="Center"/>
 <TextBlock x:Name="RamSub" Text=" " FontSize="12" Foreground="#B9AFA8" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis"/></StackPanel></Border><Border Grid.Row="1" Grid.Column="9" Grid.ColumnSpan="3" Margin="6" Padding="14,10" CornerRadius="14" Background="#F2141016" BorderBrush="#40E2B45C" BorderThickness="1">
 <StackPanel><TextBlock Text="MEMÓRIA DE VÍDEO" Foreground="#E2B45C" FontSize="14" FontWeight="Bold"/><Grid Width="156" Height="156" Margin="0,8,0,6">
 <Ellipse Stroke="#2AFFFFFF" StrokeThickness="14"/>
 <Ellipse x:Name="VramRing" Stroke="#3DDC84" StrokeThickness="14" StrokeDashArray="0,1000" RenderTransformOrigin="0.5,0.5"><Ellipse.RenderTransform><RotateTransform Angle="-90"/></Ellipse.RenderTransform></Ellipse>
 <TextBlock x:Name="VramValue" Text="--" FontSize="40" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/></Grid>
+<TextBlock x:Name="VramTemp" Text=" " FontSize="21" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,0,0,4"/>
 <TextBlock x:Name="VramInfo" Text="Lendo..." FontSize="17" HorizontalAlignment="Center"/>
 <TextBlock x:Name="VramSub" Text=" " FontSize="12" Foreground="#B9AFA8" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis"/></StackPanel></Border><Border Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="4" Margin="6" Padding="14,10" CornerRadius="14" Background="#F2141016" BorderBrush="#40E2B45C" BorderThickness="1">
 <StackPanel><TextBlock Text="PROCESSADOR: ÚLTIMOS 2 MINUTOS" Foreground="#E2B45C" FontSize="14" FontWeight="Bold"/><TextBlock x:Name="CpuGText" Text=" " FontSize="13" Margin="0,2,0,4"/>
@@ -2328,7 +3214,9 @@ $global:DashXaml = @'
 <Polyline x:Name="NetLine" Stroke="#E2B45C" StrokeThickness="2"/><Polyline x:Name="NetUp" Stroke="#4DA3FF" StrokeThickness="2"/></Canvas></Border></StackPanel></Border><Border Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="4" Margin="6" Padding="14,10" CornerRadius="14" Background="#F2141016" BorderBrush="#40E2B45C" BorderThickness="1">
 <StackPanel><TextBlock Text="NÚCLEOS E THREADS" Foreground="#E2B45C" FontSize="14" FontWeight="Bold"/><UniformGrid x:Name="Cores" Rows="1" Height="160" Margin="0,8,0,0"/></StackPanel></Border><Border Grid.Row="3" Grid.Column="4" Grid.ColumnSpan="4" Margin="6" Padding="14,10" CornerRadius="14" Background="#F2141016" BorderBrush="#40E2B45C" BorderThickness="1">
 <StackPanel><TextBlock Text="DISCOS" Foreground="#E2B45C" FontSize="14" FontWeight="Bold"/><StackPanel x:Name="Disks" Margin="0,4,0,0"/></StackPanel></Border><Border Grid.Row="3" Grid.Column="8" Grid.ColumnSpan="4" Margin="6" Padding="14,10" CornerRadius="14" Background="#F2141016" BorderBrush="#40E2B45C" BorderThickness="1">
-<StackPanel><TextBlock Text="PROGRAMAS QUE MAIS USAM" Foreground="#E2B45C" FontSize="14" FontWeight="Bold"/><Grid Margin="0,6,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions><TextBlock x:Name="TopCpu" FontSize="13" LineHeight="21"/><TextBlock x:Name="TopRam" Grid.Column="1" FontSize="13" LineHeight="21"/></Grid></StackPanel></Border></Grid></Viewbox>
+<StackPanel><TextBlock Text="PROGRAMAS QUE MAIS USAM" Foreground="#E2B45C" FontSize="14" FontWeight="Bold"/><Grid Margin="0,6,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions><TextBlock x:Name="TopCpu" FontSize="13" LineHeight="21"/><TextBlock x:Name="TopRam" Grid.Column="1" FontSize="13" LineHeight="21"/></Grid></StackPanel></Border><Border Grid.Row="4" Grid.Column="0" Grid.ColumnSpan="12" Margin="6" Padding="14,10" CornerRadius="14" Background="#F2141016" BorderBrush="#40E2B45C" BorderThickness="1">
+<StackPanel><TextBlock Text="TEMPERATURAS" Foreground="#E2B45C" FontSize="14" FontWeight="Bold"/><WrapPanel x:Name="Temps" Margin="0,8,0,0"/></StackPanel></Border>
+</Grid></Viewbox>
 '@
 $global:DashViews = @(); $global:DashWindow = $null; $global:Sync = $null; $global:Closing = $false
 $global:DashHist = @{ cpu = @(); gpu = @(); down = @(); up = @() }; $global:DashId = 0
@@ -2375,8 +3263,8 @@ function global:Update-Dashboards {
         $up = if ($d.uptime) { '{0}d {1:00}h{2:00}' -f $d.uptime.Days, $d.uptime.Hours, $d.uptime.Minutes } else { '--' }
         $view.FindName('Clock').Text = "PC ligado há $up     $(Get-Date -Format 'HH:mm:ss')"
         Set-Ring $view 'Cpu' $d.cpu $(if ($d.clock) { '{0:N2} GHz' -f $d.clock } else { ' ' }) "$($d.cpuName)"
-        $gpuInfo = @($(if ($null -ne $d.temp) { '{0:N0} °C' -f $d.temp }), $(if ($null -ne $d.power) { '{0:N0} W' -f $d.power }), $(if ($null -ne $d.clockGpu) { '{0:N0} MHz' -f $d.clockGpu }), $(if ($null -ne $d.fan) { 'Fan {0:N0}%' -f $d.fan })) | Where-Object { $_ }
-        Set-Ring $view 'Gpu' $d.gpu $(if ($gpuInfo) { $gpuInfo -join '  ·  ' } else { 'Temperatura indisponível' }) "$($d.gpuName)"
+        $gpuInfo = @($(if ($null -ne $d.power) { '{0:N0} W' -f $d.power }), $(if ($null -ne $d.clockGpu) { '{0:N0} MHz' -f $d.clockGpu }), $(if ($null -ne $d.fan) { 'Fan {0:N0}%' -f $d.fan })) | Where-Object { $_ }
+        Set-Ring $view 'Gpu' $d.gpu $(if ($gpuInfo) { $gpuInfo -join '  ·  ' } else { ' ' }) "$($d.gpuName)"
         if ($d.ramTotal) { Set-Ring $view 'Ram' (100 * $d.ramUsed / $d.ramTotal) "$(Format-Bytes $d.ramUsed) de $(Format-Bytes $d.ramTotal)" "Livre: $(Format-Bytes ($d.ramTotal - $d.ramUsed))" }
         if ($d.vramTotal) { Set-Ring $view 'Vram' (100 * $d.vramUsed / $d.vramTotal) "$(Format-Bytes $d.vramUsed) de $(Format-Bytes $d.vramTotal)" "Livre: $(Format-Bytes ($d.vramTotal - $d.vramUsed))" }
         else { Set-Ring $view 'Vram' $null 'Indisponível' 'O driver não informa este dado' }
@@ -2433,6 +3321,7 @@ function global:Show-SecondScreen {
 function global:Show-MonitorView {
     $bar = New-Object Windows.Controls.WrapPanel; $bar.Margin = '0,0,0,10'; [void]$global:Body.Children.Add($bar)
     [void](New-Btn $bar 'Tela cheia no 2º monitor' { Show-SecondScreen } (Col '#B3132B'))
+    [void](New-Btn $bar 'Temperatura' { Set-AdminMode })
     [void](New-Btn $bar 'Copiar ficha do PC' { if ($global:Sync.sheet) { [Windows.Clipboard]::SetText($global:Sync.sheet); Set-UiStatus 'Ficha copiada.' } })
     [void](New-Btn $bar 'Exportar ficha' { if ($global:Sync.sheet) { $global:Sync.sheet | Set-Content -LiteralPath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'ficha-do-pc.txt') -Encoding UTF8; Set-UiStatus 'Salva na Área de Trabalho.' } })
     [void](New-Text $global:Body 'Na tela cheia: duplo clique alterna o tamanho e Esc fecha. Passe o mouse nos discos para ver a saúde.' 12 (Col '#C9B8AE'))
@@ -2817,7 +3706,7 @@ function global:Show-AccessBadge {
     $global:BadgeTimer.Start()
 }
 # ---- Contas, painel, suporte e extras ----
-$global:News = "• Pilune, Topgrade e link do Whisk na aba Essenciais`n• Cadastro por código de convite`n• Painel admin cria códigos de convite`n• Pagamento por Pix aparece como Em breve`n• Otimização em abas, com ajustes de internet em um clique`n• Atualizações são aplicadas sozinhas`n• Monitor novo, com opção de 2º monitor`n• Jogos com capas e busca em todos os discos"
+$global:News = "• Faxina CEBEP: ajustes de privacidade e remoção de apps do Windows`n• Opção de abrir sempre como administrador, com a temperatura ligando sozinha`n• Temperatura do processador lida pelo próprio CEBEP, sem outro programa aberto`n• Temperatura dentro de cada cartão do Monitor, com ativação em um clique`n• Atualização com tela própria e avisos de erro mais claros`n• Temperaturas no Monitor: placa de vídeo, processador ou zona térmica e discos`n• Instale vários programas de uma vez, com pacotes prontos`n• Atualizar tudo, mostrando a lista antes`n• Resumo do PC na tela inicial`n• Alerta de temperatura e histórico de 1 hora no Monitor`n• Antes e depois das otimizações`n• Limpeza semanal opcional e tamanho antes de limpar`n• Saúde dos discos em Ferramentas"
 function global:Items($Obj) { if ($Obj) { $Obj.PSObject.Properties } }
 function global:Now-Ms { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
 function global:Ask-Text([string]$Prompt, [string]$Default = '') { [Microsoft.VisualBasic.Interaction]::InputBox($Prompt, 'CEBEP', $Default) }
@@ -2889,7 +3778,7 @@ function global:Show-AdminView {
     [void](New-Tile $tools 'Funções desativadas' 'Sem lançar versão nova' ((Items $global:Cfg.off | Where-Object Value | ForEach-Object Name) -join ', ') @(foreach ($p in 'runtimes', 'cleanup', 'optimize', 'games', 'tools', 'monitor') { @{T=$p; A={ Set-Config "off/$p" (-not [bool]$global:Cfg.off.$p) }.GetNewClosure()} }))
     $audit = @(); try { $audit = @(Items (Invoke-Db 'Get' 'audit') | Sort-Object { $_.Value.at } -Descending | Select-Object -First 10 | ForEach-Object { "$(Format-When $_.Value.at)  $($users.($_.Value.admin).username) → $($users.($_.Value.user).username): $($_.Value.value)" }) } catch {}
     [void](New-Tile $tools 'Registro de liberações' 'Últimas 10' ($audit -join "`n") @() 760)
-    $mail = @(); try { $mail = @(Items (Invoke-Db 'Get' 'reports') | Sort-Object { $_.Value.at } -Descending | Select-Object -First 10 | ForEach-Object { "$(Format-When $_.Value.at)  $($users.($_.Value.uid).username) [$($_.Value.type)] $($_.Value.text)" }) } catch {}
+    $mail = @(); try { $mail = @(Items (Invoke-Db 'Get' 'reports') | Where-Object { "$($_.Value.text)" -notmatch '^\[(versao|auto)\]' } | Sort-Object { $_.Value.at } -Descending | Select-Object -First 10 | ForEach-Object { "$(Format-When $_.Value.at)  $($users.($_.Value.uid).username) [$($_.Value.type)] $($_.Value.text)" }) } catch {}
     [void](New-Tile $tools 'Suporte e erros recebidos' 'Últimos 10' ($mail -join "`n`n") @() 760)
 }
 
@@ -3037,11 +3926,82 @@ if ($global:FirebaseKey) {
     }
 }
 # ---- Aviso de atualização abaixo do acesso ----
-function global:Restart-App {
+function global:Start-AppAgain {
     $start = Join-Path $PSScriptRoot 'CEBEP-URSS-Store.ps1'
     Remove-Item Env:CEBEP_UPDATED -ErrorAction SilentlyContinue
     Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -STA -File `"$start`""
-    $global:Win.Close()
+}
+function global:New-Splash {
+    $xaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="420" Height="230" WindowStyle="None" AllowsTransparency="True" Background="Transparent" Topmost="True" ShowInTaskbar="False" WindowStartupLocation="CenterScreen" FontFamily="Bahnschrift, Segoe UI">
+ <Border Background="#14080B" BorderBrush="#E2B45C" BorderThickness="2" CornerRadius="16">
+  <StackPanel VerticalAlignment="Center" Margin="30">
+   <TextBlock Text="&#x2605;" FontSize="56" Foreground="#E2B45C" HorizontalAlignment="Center"/>
+   <TextBlock Text="Atualizando o CEBEP" FontSize="24" Foreground="#F5EFE6" HorizontalAlignment="Center"/>
+   <TextBlock Text="O app vai reabrir sozinho." FontSize="14" Foreground="#C9B8AE" HorizontalAlignment="Center" Margin="0,4,0,18"/>
+   <ProgressBar IsIndeterminate="True" Height="5" Foreground="#E2B45C" Background="#3A171D" BorderThickness="0"/>
+  </StackPanel>
+ </Border>
+</Window>
+"@
+    [Windows.Markup.XamlReader]::Parse($xaml)
+}
+function global:Restart-App {
+    if ($global:Restarting) { return }
+    $global:Restarting = $true
+    # só reinicia depois que a janela terminou de abrir
+    [void]$global:Win.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::ApplicationIdle, [Action]{
+        try { $global:Splash = New-Splash; $global:Splash.Show(); $global:Win.Hide() } catch {}
+        try { Start-AppAgain }
+        catch {
+            $global:Restarting = $false
+            if ($global:Splash) { $global:Splash.Close() }
+            $global:Win.Show()
+            Show-Notice 'A atualização não reiniciou' 'Feche o app e abra de novo.' $_.Exception.Message
+            return
+        }
+        $global:RestartTimer = New-Object Windows.Threading.DispatcherTimer
+        $global:RestartTimer.Interval = [TimeSpan]::FromSeconds(3)
+        $global:RestartTimer.Add_Tick({
+            $global:RestartTimer.Stop()
+            if ($global:Splash) { $global:Splash.Close() }
+            $global:Win.Close()
+        })
+        $global:RestartTimer.Start()
+    })
+}
+# aviso no lugar da caixa cinza do Windows
+function global:Show-Notice([string]$Title, [string]$Text, [string]$Details) {
+    if ($global:NoticeOpen) { return }
+    $global:NoticeOpen = $true
+    try {
+        $xaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="CEBEP" Width="460" SizeToContent="Height" ResizeMode="NoResize" WindowStartupLocation="CenterScreen" Topmost="True" Background="#14080B" FontFamily="Bahnschrift, Segoe UI">
+ <Border BorderBrush="#E2B45C" BorderThickness="0,4,0,0" Padding="26">
+  <StackPanel>
+   <TextBlock x:Name="Head" FontSize="22" Foreground="#E2B45C" TextWrapping="Wrap"/>
+   <TextBlock x:Name="Body" FontSize="14" Foreground="#F5EFE6" TextWrapping="Wrap" Margin="0,8,0,14"/>
+   <Expander Header="Ver detalhes" Foreground="#C9B8AE">
+    <TextBox x:Name="Details" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="140" VerticalScrollBarVisibility="Auto" Background="#1D0B0F" Foreground="#C9B8AE" BorderThickness="0" Padding="8" Margin="0,8,0,0"/>
+   </Expander>
+   <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+    <Button x:Name="Copy" Content="Copiar detalhes" Padding="14,7" Margin="0,0,8,0"/>
+    <Button x:Name="Again" Content="Reabrir o app" Padding="14,7" Margin="0,0,8,0"/>
+    <Button x:Name="Ok" Content="Fechar" Padding="14,7" IsDefault="True" IsCancel="True"/>
+   </StackPanel>
+  </StackPanel>
+ </Border>
+</Window>
+"@
+        $ui = [Windows.Markup.XamlReader]::Parse($xaml)
+        $ui.FindName('Head').Text = $Title; $ui.FindName('Body').Text = $Text
+        $ui.FindName('Details').Text = "build $global:AppBuild`r`n$Details"
+        $ui.FindName('Ok').Add_Click({ $ui.Close() }.GetNewClosure())
+        $ui.FindName('Copy').Add_Click({ Set-Clipboard $ui.FindName('Details').Text }.GetNewClosure())
+        $ui.FindName('Again').Add_Click({ $ui.Close(); Start-AppAgain; $global:Win.Close() }.GetNewClosure())
+        [void]$ui.ShowDialog()
+    } catch { [void][Windows.MessageBox]::Show("$Title`n`n$Details", 'CEBEP') }
+    finally { $global:NoticeOpen = $false }
 }
 function global:Show-UpdateBox([string]$Text, [string]$Color, [bool]$Restart) {
     $stack = New-Object Windows.Controls.StackPanel
@@ -3092,6 +4052,559 @@ $global:UpdateTimer = New-Object Windows.Threading.DispatcherTimer
 $global:UpdateTimer.Interval = [TimeSpan]::FromMinutes(30)
 $global:UpdateTimer.Add_Tick({ if ($global:Win.IsActive -and -not $global:IsBusy) { Find-Update } })
 $global:UpdateTimer.Start()
-try { Show-Page 'home'; $global:Clock.Start(); $global:Win.Add_Closed({ [Windows.Threading.Dispatcher]::CurrentDispatcher.InvokeShutdown() }); $global:Win.Show(); [Windows.Threading.Dispatcher]::Run() }
-catch { [void][Windows.MessageBox]::Show(($_.Exception.Message + "`r`n" + $_.InvocationInfo.PositionMessage), 'CEBEP') }
+# ================= Extras 1.9.0 =================
+
+# ---- 2 e 3: instalar vários e pacotes prontos | 5: aviso de versão nova ----
+$global:Catalog = @(
+    @('Steam','Valve.Steam'), @('Discord','Discord.Discord'), @('Epic Games','EpicGames.EpicGamesLauncher'), @('OBS Studio','OBSProject.OBSStudio'),
+    @('7-Zip','7zip.7zip'), @('VLC','VideoLAN.VLC'), @('Google Chrome','Google.Chrome'), @('Firefox','Mozilla.Firefox'),
+    @('LibreOffice','TheDocumentFoundation.LibreOffice'), @('Notepad++','Notepad++.Notepad++'), @('SumatraPDF','SumatraPDF.SumatraPDF'), @('Zoom','Zoom.Zoom'),
+    @('VS Code','Microsoft.VisualStudioCode'), @('Git','Git.Git'), @('PowerToys','Microsoft.PowerToys'), @('ShareX','ShareX.ShareX'))
+$global:Packs = [ordered]@{
+    'Gamer' = @('Valve.Steam','Discord.Discord','EpicGames.EpicGamesLauncher','OBSProject.OBSStudio','7zip.7zip')
+    'Estudo' = @('TheDocumentFoundation.LibreOffice','SumatraPDF.SumatraPDF','Zoom.Zoom','Notepad++.Notepad++','Google.Chrome')
+    'Pós-formatação' = @('7zip.7zip','VideoLAN.VLC','Google.Chrome','SumatraPDF.SumatraPDF','ShareX.ShareX')
+}
+
+function global:Test-Winget {
+    if (Get-Command winget.exe -ErrorAction SilentlyContinue) { return $true }
+    [void][Windows.MessageBox]::Show('O winget não foi encontrado. Atualize o "Instalador de Aplicativo" pela Microsoft Store.', 'CEBEP')
+    return $false
+}
+
+# consulta em segundo plano, para a janela não travar; $Done recebe o texto do winget
+function global:Invoke-WingetQuery([scriptblock]$Done) {
+    $out = Join-Path $env:TEMP "cebep-winget-$([guid]::NewGuid().ToString('N')).txt"
+    try { $proc = Start-Process winget.exe -ArgumentList 'upgrade --accept-source-agreements' -RedirectStandardOutput $out -WindowStyle Hidden -PassThru }
+    catch { & $Done ''; return }
+    $state = @{ Ticks = 0 }
+    $timer = New-Object Windows.Threading.DispatcherTimer
+    $timer.Interval = [TimeSpan]::FromMilliseconds(500)
+    $timer.Add_Tick({
+        $state.Ticks++
+        if (-not $proc.HasExited -and $state.Ticks -lt 240) { return }
+        $timer.Stop()
+        if (-not $proc.HasExited) { try { $proc.Kill() } catch {} }
+        $text = "$(Get-Content -LiteralPath $out -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)"
+        Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+        & $Done $text
+    }.GetNewClosure())
+    $timer.Start()
+}
+
+function global:Show-Batch {
+    if (-not (Test-Winget)) { return }
+    $global:Body.Children.Clear(); $global:Gauges = $null
+    [void](New-Text $global:Body 'Instalar vários programas' 26)
+    [void](New-Text $global:Body 'Marque o que quiser ou escolha um pacote pronto. A instalação abre em uma janela própria.' 13 (Col '#C9B8AE'))
+    $bar = New-Wrap
+    $list = New-Wrap; $list.Margin = '0,14,0,14'
+    $boxes = @(foreach ($app in $global:Catalog) {
+        $box = New-Object Windows.Controls.CheckBox
+        $box.Content = $app[0]; $box.Tag = $app[1]; $box.Width = 250; $box.Margin = '0,0,8,10'; $box.Foreground = (Col '#F5EFE6'); $box.FontSize = 15
+        [void]$list.Children.Add($box); $box
+    })
+    foreach ($name in $global:Packs.Keys) {
+        $ids = $global:Packs[$name]
+        [void](New-Btn $bar "Pacote $name" { foreach ($b in $boxes) { $b.IsChecked = $ids -contains $b.Tag } }.GetNewClosure())
+    }
+    [void](New-Btn $bar 'Limpar seleção' { foreach ($b in $boxes) { $b.IsChecked = $false } }.GetNewClosure())
+    $note = New-Text $global:Body 'Verificando se há versões novas...' 13 (Col '#E2B45C')
+    $actions = New-Wrap
+    [void](New-Btn $actions 'Instalar selecionados' {
+        $ids = @($boxes | Where-Object { $_.IsChecked } | ForEach-Object { $_.Tag })
+        if (-not $ids.Count) { Set-UiStatus 'Marque pelo menos um programa.'; return }
+        if (-not (Ask "Instalar $($ids.Count) programa(s) pelo winget?")) { return }
+        $line = ($ids | ForEach-Object { "winget install --id $_ -e --accept-source-agreements --accept-package-agreements" }) -join ' & '
+        Start-Process cmd.exe "/k $line"
+    }.GetNewClosure() (Col '#B3132B'))
+    [void](New-Btn $actions 'Voltar' { Show-Page 'windows' })
+    Invoke-WingetQuery {
+        param($text)
+        $count = 0
+        foreach ($b in $boxes) {
+            if ($text -match ('\s' + [regex]::Escape($b.Tag) + '\s')) { $b.Content = "$($b.Content)  (versão nova)"; $b.Foreground = (Col '#E2B45C'); $count++ }
+        }
+        $note.Text = if (-not $text) { 'Não foi possível consultar versões novas.' } elseif ($count) { "$count programa(s) desta lista têm versão nova." } else { 'Nenhum programa desta lista com versão nova.' }
+    }.GetNewClosure()
+}
+
+# ---- 4: atualizar tudo, mostrando a lista antes ----
+function global:Show-Updates {
+    if (-not (Test-Winget)) { return }
+    $global:Body.Children.Clear(); $global:Gauges = $null
+    [void](New-Text $global:Body 'Atualizar tudo' 26)
+    $note = New-Text $global:Body 'Consultando o winget, pode levar um minuto...' 14 (Col '#E2B45C')
+    $output = New-Text $global:Body '' 12
+    $output.FontFamily = 'Consolas'; $output.TextWrapping = 'NoWrap'
+    $actions = New-Wrap
+    $go = New-Btn $actions 'Atualizar tudo' {
+        if (Ask 'Atualizar todos os programas da lista? Salve seu trabalho antes.') { Start-Process cmd.exe '/k winget upgrade --all --accept-source-agreements --accept-package-agreements' }
+    } (Col '#B3132B')
+    $go.IsEnabled = $false
+    [void](New-Btn $actions 'Voltar' { Show-Page 'windows' })
+    Invoke-WingetQuery {
+        param($text)
+        $lines = @($text -split "`r?`n" | ForEach-Object { ($_ -split "`r")[-1] } | Where-Object { $_.Trim().Length -gt 3 })
+        $output.Text = $lines -join "`n"
+        $note.Text = if ($lines.Count) { 'Confira a lista antes de atualizar.' } else { 'Não foi possível consultar o winget.' }
+        $go.IsEnabled = [bool]$lines.Count
+    }.GetNewClosure()
+}
+
+# ---- 13: alerta de temperatura | 14: histórico de 1 hora ----
+$global:Long = @{ cpu = @(); mem = @(); temp = @() }
+$global:SampleCount = 0; $global:LastTemp = $null; $global:LastAlert = [datetime]::MinValue
+$global:HasSmi = [bool](Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue)
+$global:Warned.gpu = $true   # o aviso antigo (uma vez só) dá lugar ao alerta configurável
+
+function global:Get-TempLimit { $v = "$(Get-Pref 'temp_limite')"; if ($v -match '^\d+$') { [int]$v } else { 85 } }
+function global:Set-TempLimit([int]$Value) {
+    Set-Pref 'temp_limite' $Value
+    Set-UiStatus $(if ($Value) { "Alerta de temperatura em $Value °C." } else { 'Alerta de temperatura desligado.' })
+}
+
+$global:GoalsX = ${function:Update-Goals}
+function global:Update-Goals {
+    & $global:GoalsX
+    $global:SampleCount++
+    if ($global:SampleCount % 6 -ne 0) { return }   # uma amostra a cada 10 segundos, mais ou menos
+    if ($global:HasSmi) {
+        try { $global:LastTemp = [int](@(& nvidia-smi.exe --query-gpu=temperature.gpu --format=csv,noheader,nounits)[0]) } catch { $global:LastTemp = $null }
+    }
+    $global:Long.cpu = @($global:Long.cpu + [double]$global:Hist.cpu[-1] | Select-Object -Last 360)
+    $global:Long.mem = @($global:Long.mem + [double]$global:Hist.mem[-1] | Select-Object -Last 360)
+    $global:Long.temp = @($global:Long.temp + [double]$global:LastTemp | Select-Object -Last 360)
+    $limit = Get-TempLimit
+    if ($limit -and $global:LastTemp -ge $limit -and ((Get-Date) - $global:LastAlert).TotalMinutes -ge 10) {
+        $global:LastAlert = Get-Date
+        Show-Toast "Placa de vídeo quente: $($global:LastTemp) °C" '#F5A524'
+        if (-not $global:Win.IsVisible) { $global:Tray.ShowBalloonTip(5000, 'CEBEP', "Placa de vídeo quente: $($global:LastTemp) °C", 'Warning') }
+    }
+}
+
+function global:Show-History {
+    $global:Body.Children.Clear(); $global:Gauges = $null; $global:Mon = $null
+    [void](New-Text $global:Body 'Histórico de uso (última hora com o app aberto)' 24)
+    $graphs = @(@('Processador (%)', 'cpu'), @('Memória RAM (%)', 'mem'))
+    if ($global:HasSmi) { $graphs += , @('Temperatura da placa de vídeo (°C)', 'temp') }
+    foreach ($g in $graphs) {
+        $values = @($global:Long[$g[1]])
+        $info = 'Coletando dados...'
+        if ($values.Count) { $m = $values | Measure-Object -Average -Maximum; $info = 'Média {0:N0}   Pico {1:N0}' -f $m.Average, $m.Maximum }
+        [void](New-Text $global:Body "$($g[0])   |   $info" 14 (Col '#E2B45C') '0,10,0,4')
+        $frame = New-Object Windows.Controls.Border; $frame.Background = '#33000000'; $frame.HorizontalAlignment = 'Left'
+        $canvas = New-Object Windows.Controls.Canvas; $canvas.Width = 720; $canvas.Height = 100; $frame.Child = $canvas
+        $line = New-Object Windows.Shapes.Polyline; $line.Stroke = (Col '#E2B45C'); $line.StrokeThickness = 2
+        $points = New-Object Windows.Media.PointCollection
+        for ($i = 0; $i -lt $values.Count; $i++) { $points.Add((New-Object Windows.Point(($i * 720 / 359), (99 - [Math]::Min(100.0, $values[$i]) * 0.98)))) }
+        $line.Points = $points; [void]$canvas.Children.Add($line); [void]$global:Body.Children.Add($frame)
+    }
+    $actions = New-Wrap; $actions.Margin = '0,12,0,0'
+    [void](New-Btn $actions 'Atualizar gráfico' { Show-History })
+    [void](New-Btn $actions 'Voltar' { Show-Page 'monitor' })
+}
+
+# ---- 16: antes e depois das otimizações ----
+function global:Get-Snapshot {
+    $info = New-Object Microsoft.VisualBasic.Devices.ComputerInfo
+    $disk = New-Object IO.DriveInfo($env:SystemDrive)
+    $run = @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run')
+    $startup = 0; foreach ($k in $run) { try { $startup += @((Get-Item $k).GetValueNames() | Where-Object { $_ }).Count } catch {} }
+    @{ when = (Get-Date).ToString('dd/MM HH:mm'); ram = [Math]::Round(($info.TotalPhysicalMemory - $info.AvailablePhysicalMemory) / 1GB, 2)
+       procs = @(Get-Process).Count; free = [Math]::Round($disk.AvailableFreeSpace / 1GB, 2); startup = $startup }
+}
+function global:Save-Snapshot {
+    Set-Pref 'antes' (Get-Snapshot | ConvertTo-Json -Compress)
+    Set-UiStatus 'Medição salva. Faça as otimizações, reinicie o PC e clique em Comparar.'
+}
+function global:Compare-Snapshot {
+    $old = $null; try { $old = "$(Get-Pref 'antes')" | ConvertFrom-Json } catch {}
+    if (-not $old) { Set-UiStatus 'Primeiro clique em Medir agora.'; return }
+    $now = Get-Snapshot
+    $text = "Medição anterior: $($old.when)`n`n" +
+        "RAM em uso: $($old.ram) GB  ->  $($now.ram) GB`n" +
+        "Processos abertos: $($old.procs)  ->  $($now.procs)`n" +
+        "Programas na inicialização: $($old.startup)  ->  $($now.startup)`n" +
+        "Espaço livre no disco do sistema: $($old.free) GB  ->  $($now.free) GB`n`n" +
+        "Não é um teste de FPS. Para comparar direito, meça com os mesmos programas abertos."
+    [void][Windows.MessageBox]::Show($text, 'Antes e depois')
+}
+
+# ---- 18: limpeza semanal agendada (só arquivos temporários com mais de 7 dias) ----
+$global:CleanTask = 'CEBEP Limpeza Semanal'
+$global:CleanCode = @'
+$limit = (Get-Date).AddDays(-7)
+$stack = New-Object Collections.Stack
+$stack.Push((Get-Item -LiteralPath (Join-Path $env:LOCALAPPDATA 'Temp') -Force))
+while ($stack.Count) {
+    foreach ($item in Get-ChildItem -LiteralPath $stack.Pop().FullName -Force -ErrorAction SilentlyContinue) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        if ($item.PSIsContainer) { $stack.Push($item) }
+        elseif ($item.LastWriteTime -lt $limit -and $item.CreationTime -lt $limit) { Remove-Item -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue }
+    }
+}
+'@
+function global:Set-CleanTask([bool]$On) {
+    try {
+        if ($On) {
+            New-Item -ItemType Directory $global:AppData -Force | Out-Null
+            $file = Join-Path $global:AppData 'limpeza-semanal.ps1'
+            Set-Content -LiteralPath $file -Value $global:CleanCode -Encoding UTF8
+            $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$file`""
+            $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At '12:00'
+            $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable
+            Register-ScheduledTask -TaskName $global:CleanTask -Action $action -Trigger $trigger -Settings $settings -Force -ErrorAction Stop | Out-Null
+            Set-UiStatus 'Limpeza semanal agendada para domingo, 12h.'
+        } else {
+            Unregister-ScheduledTask -TaskName $global:CleanTask -Confirm:$false -ErrorAction Stop
+            Set-UiStatus 'Limpeza semanal desativada.'
+        }
+    } catch { Set-UiStatus "Não foi possível alterar o agendamento: $($_.Exception.Message)" }
+}
+
+# ---- 21: saúde dos discos ----
+function global:Show-DiskHealth {
+    try {
+        $lines = @(Get-PhysicalDisk -ErrorAction Stop | ForEach-Object {
+            $state = switch ("$($_.HealthStatus)") { 'Healthy' { 'Saudável' } 'Warning' { 'ATENÇÃO: faça backup' } 'Unhealthy' { 'COM PROBLEMA: faça backup agora' } default { 'Estado desconhecido' } }
+            "$($_.FriendlyName)  ($($_.MediaType), $(Format-Bytes $_.Size))`n    $state"
+        })
+        [void][Windows.MessageBox]::Show(($lines -join "`n`n"), 'Saúde dos discos')
+    } catch { Set-UiStatus 'O Windows não informou o estado dos discos. Use Detalhes (administrador).' }
+}
+function global:Show-DiskDetails {
+    $code = "Get-PhysicalDisk | ForEach-Object { `$c = `$_ | Get-StorageReliabilityCounter; [pscustomobject]@{ Disco = `$_.FriendlyName; Estado = `$_.HealthStatus; TempC = `$c.Temperature; DesgastePct = `$c.Wear; HorasLigado = `$c.PowerOnHours; ErrosLeitura = `$c.ReadErrorsTotal } } | Format-List"
+    try { Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoProfile -NoExit -Command `"$code`"" }
+    catch { Set-UiStatus 'Permissão de administrador não concedida.' }
+}
+
+# ---- 22: resumo do PC na tela inicial ----
+function global:Add-HomeSummary {
+    $tips = @(); $facts = @()
+    try {
+        $disk = New-Object IO.DriveInfo($env:SystemDrive); $free = [Math]::Round(100 * $disk.AvailableFreeSpace / $disk.TotalSize)
+        $facts += "Disco do sistema: $free% livre"
+        if ($free -lt 15) { $tips += 'Pouco espaço no disco: vale fazer uma limpeza.' }
+    } catch {}
+    try {
+        $info = New-Object Microsoft.VisualBasic.Devices.ComputerInfo; $used = [Math]::Round(100 - 100 * $info.AvailablePhysicalMemory / $info.TotalPhysicalMemory)
+        $facts += "RAM em uso: $used%"
+        if ($used -ge 85) { $tips += 'Memória quase cheia: veja no Monitor o que está consumindo.' }
+    } catch {}
+    try {
+        $days = [int][Math]::Floor(((Get-Date) - (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime).TotalDays)
+        $facts += "Ligado há $days dia(s)"
+        if ($days -ge 7) { $tips += 'O PC está há muitos dias sem reiniciar.' }
+    } catch {}
+    if ($global:LastTemp) { $facts += "Placa de vídeo: $($global:LastTemp) °C" }
+    if (-not $tips) { $tips = @('Tudo certo por aqui.') }
+    $wrap = New-Object Windows.Controls.WrapPanel
+    $global:Body.Children.Insert([Math]::Min(1, $global:Body.Children.Count), $wrap)
+    [void](New-Tile $wrap 'Resumo do PC' ($facts -join '   |   ') ($tips -join "`n") @(
+        @{T='Limpeza'; A={ Show-Page 'cleanup' }}, @{T='Monitor'; A={ Show-Page 'monitor' }}, @{T='Ver atualizações'; A={ Show-Updates }}) 760)
+}
+
+# ---- cartões novos em cada aba ----
+$global:PageX = ${function:Show-Page}
+function global:Show-Page {
+    param([string]$Page)
+    if ($global:IsBusy) { return }
+    $blocked = -not $global:IsAdmin -and $global:Cfg.off.$Page
+    & $global:PageX $Page
+    if ($blocked) { return }
+    switch ($Page) {
+        'home' { Add-HomeSummary }
+        'windows' {
+            $wrap = New-Wrap; $global:Body.Children.Remove($wrap); $global:Body.Children.Insert([Math]::Min(1, $global:Body.Children.Count), $wrap)
+            [void](New-Tile $wrap 'Instalar vários' 'Com pacotes Gamer, Estudo e Pós-formatação' 'Marque os programas e instale de uma vez.' @(@{T='Escolher'; A={ Show-Batch }}))
+            [void](New-Tile $wrap 'Atualizar tudo' 'Via winget' 'Mostra a lista antes de atualizar.' @(@{T='Ver atualizações'; A={ Show-Updates }}))
+        }
+        'monitor' {
+            $bar = New-Object Windows.Controls.WrapPanel; $bar.Margin = '0,0,0,10'
+            $global:Body.Children.Insert(0, $bar)
+            [void](New-Btn $bar 'Histórico de 1 hora' { Show-History } (Col '#B3132B'))
+            [void](New-Text $bar 'Alerta de temperatura (NVIDIA):' 13 (Col '#C9B8AE') '12,16,8,0')
+            foreach ($t in 75, 80, 85, 90) { [void](New-Btn $bar "$t °C" { Set-TempLimit $t }.GetNewClosure()) }
+            [void](New-Btn $bar 'Desligar alerta' { Set-TempLimit 0 })
+        }
+        'optimize' {
+            $wrap = New-Wrap
+            [void](New-Tile $wrap 'Antes e depois' 'Compare o efeito das otimizações' 'RAM, processos, inicialização e espaço livre.' @(@{T='Medir agora'; A={ Save-Snapshot }}, @{T='Comparar'; A={ Compare-Snapshot }}))
+        }
+        'cleanup' {
+            $wrap = New-Wrap
+            [void](New-Tile $wrap 'Limpeza semanal' 'Domingo às 12h, mesmo com o app fechado' 'Apaga só arquivos temporários do seu usuário com mais de 7 dias.' @(@{T='Ativar'; A={ Set-CleanTask $true }}, @{T='Desativar'; A={ Set-CleanTask $false }}))
+        }
+        'tools' {
+            $wrap = New-Wrap
+            [void](New-Tile $wrap 'Saúde dos discos' 'Estado informado pelo Windows' 'Detalhes mostra temperatura e desgaste, se o disco informar.' @(@{T='Verificar'; A={ Show-DiskHealth }}, @{T='Detalhes (administrador)'; A={ Show-DiskDetails }}))
+            # 15: o painel flutuante só abre sozinho se o usuário pedir
+            [void](New-Tile $wrap 'Painel flutuante ao abrir' 'Opcional' 'Mostra CPU, RAM e GPU por cima das janelas.' @(
+                @{T='Ativar'; A={ Set-Pref 'hud_auto' 1; Move-Hud ([System.Windows.Forms.Screen]::PrimaryScreen); Set-UiStatus 'O painel vai abrir junto com o app.' }},
+                @{T='Desativar'; A={ Set-Pref 'hud_auto' 0; $global:Hud.Hide(); Set-UiStatus 'Painel flutuante desativado.' }}))
+        }
+        'account' {
+            $wrap = New-Wrap
+            $on = "$(Get-Pref 'telemetria')" -eq '1'
+            [void](New-Tile $wrap 'Ajudar a melhorar o app' $(if ($on) { 'Ligado' } else { 'Desligado' }) 'Envia aos admins, ligado à sua conta: versão do app, versão do Windows e mensagens de erro.' @(
+                @{T='Ligar'; A={ Set-Pref 'telemetria' 1; Show-Page 'account' }}, @{T='Desligar'; A={ Set-Pref 'telemetria' 0; Show-Page 'account' }}))
+        }
+    }
+}
+
+# ---- 28: versões em uso e erros comuns (só com consentimento) ----
+$global:AutoErrors = 0
+function global:Send-Quiet([string]$Text) {
+    if (-not $global:Session -or "$(Get-Pref 'telemetria')" -ne '1') { return $false }
+    $clean = $Text
+    foreach ($secret in $env:USERPROFILE, $env:USERNAME, $env:COMPUTERNAME) { if ($secret) { $clean = $clean -replace [regex]::Escape($secret), '***' } }
+    if ($clean.Length -gt 500) { $clean = $clean.Substring(0, 500) }
+    try { Invoke-Db 'Post' 'reports' @{ at = (Now-Ms); uid = $global:Session.localId; type = 'erro'; text = $clean } | Out-Null; return $true } catch { return $false }
+}
+$Win.Dispatcher.Add_UnhandledException({
+    param($s, $e)
+    if ($global:AutoErrors -lt 3) { $global:AutoErrors++; [void](Send-Quiet "[auto] build $global:AppBuild | $($e.Exception.Message)") }
+})
+
+$global:AdminX = ${function:Show-AdminView}
+function global:Show-AdminView {
+    & $global:AdminX
+    try { $all = @(Items (Invoke-Db 'Get' 'reports') | ForEach-Object { $_.Value }) } catch { return }
+    $versions = @($all | Where-Object { "$($_.text)".StartsWith('[versao]') } | Group-Object uid | ForEach-Object { $_.Group | Sort-Object at | Select-Object -Last 1 } |
+        Group-Object text | Sort-Object Count -Descending | ForEach-Object { "$($_.Count) usuário(s): $($_.Name.Substring(9))" })
+    $errors = @($all | Where-Object { "$($_.text)".StartsWith('[auto]') } | Group-Object text | Sort-Object Count -Descending | Select-Object -First 8 |
+        ForEach-Object { "$($_.Count)x  $($_.Name.Substring(7))" })
+    $wrap = New-Wrap
+    [void](New-Tile $wrap 'Versões em uso' 'Só de quem permitiu o envio' $(if ($versions) { $versions -join "`n" } else { 'Sem dados ainda.' }) @() 760)
+    [void](New-Tile $wrap 'Erros mais comuns' 'Enviados automaticamente' $(if ($errors) { $errors -join "`n`n" } else { 'Nenhum erro recebido.' }) @() 760)
+}
+
+# ---- ao abrir: 15, 27 e 28 ----
+$Win.Add_ContentRendered({
+    if ("$(Get-Pref 'hud_auto')" -eq '1') { Move-Hud ([System.Windows.Forms.Screen]::PrimaryScreen) }
+    if (-not $global:Session) { return }
+    # 27: aviso diário na última semana de acesso
+    if ($global:Until -ne 'vitalicio') {
+        $left = [TimeSpan]::FromMilliseconds([long]$global:Until - (Now-Ms))
+        $today = (Get-Date).ToString('yyyy-MM-dd')
+        if ($left.TotalMinutes -gt 0 -and $left.TotalDays -le 7 -and "$(Get-Pref 'aviso_venc')" -ne $today) {
+            Set-Pref 'aviso_venc' $today
+            [void][Windows.MessageBox]::Show("Seu acesso vence em $($left.Days) dia(s) e $($left.Hours) hora(s).`n`nPeça um novo código de convite a um administrador.", 'CEBEP')
+        }
+    }
+    if ("$(Get-Pref 'telemetria')" -eq '') {
+        $yes = [Windows.MessageBox]::Show("Quer ajudar a melhorar o app?`n`nSerão enviados aos admins, ligados à sua conta: versão do app, versão do Windows e mensagens de erro.`nVocê pode mudar isso em Minha conta.", 'CEBEP', 'YesNo') -eq 'Yes'
+        Set-Pref 'telemetria' $(if ($yes) { 1 } else { 0 })
+    }
+    if ("$(Get-Pref 'telemetria_build')" -ne "$global:AppBuild") {
+        if (Send-Quiet "[versao] $global:AppVersion (build $global:AppBuild), Windows $([Environment]::OSVersion.Version.Build)") { Set-Pref 'telemetria_build' $global:AppBuild }
+    }
+})
+
+# ---- Temperaturas no Monitor ----
+$global:DashX = ${function:Update-Dashboards}
+function global:Update-Dashboards {
+    $before = $global:DashId
+    & $global:DashX
+    if ($global:DashId -eq $before) { return }
+    $temps = @($global:Sync.data.temps)
+    foreach ($view in $global:DashViews) {
+        $data = $global:Sync.data
+        foreach ($k in 'Cpu', 'Gpu', 'Ram', 'Vram') {
+            $label = $view.FindName("${k}Temp"); $value = $data.card[$k.ToLower()]
+            if ($null -ne $value) { $label.Text = '{0:N0} °C' -f $value; $label.Foreground = (Get-LoadColor $value) }
+            else {
+                $label.Text = switch ($k) { 'Cpu' { if ($data.hw) { 'Sem leitura' } else { 'Temperatura desligada' } } 'Gpu' { 'A placa não informa' } default { ' ' } }
+                $label.Foreground = '#8C837D'
+            }
+            $label.FontSize = $(if ($null -ne $value -or $k -in 'Ram', 'Vram') { 21 } else { 13 })
+        }
+        $panel = $view.FindName('Temps'); $panel.Children.Clear()
+        foreach ($t in $temps) {
+            $text = New-Object Windows.Controls.TextBlock
+            $text.Text = '{0}:  {1:N0} °C' -f $t.name, $t.value
+            $text.FontSize = 17; $text.Margin = '0,0,32,6'; $text.Foreground = (Get-LoadColor $t.value)
+            [void]$panel.Children.Add($text)
+        }
+        if ($data.hwError) {
+            [void]$panel.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = "$($data.hwError)"; FontSize = 15; Foreground = '#F5A524' }))
+        }
+        if (-not $temps) {
+            $text = New-Object Windows.Controls.TextBlock; $text.FontSize = 15; $text.Foreground = '#B9AFA8'
+            $text.Text = 'Clique no botão Temperatura para ler o processador e os discos.'
+            [void]$panel.Children.Add($text)
+        }
+    }
+}
+# ---- Leitura própria de temperatura: driver PawnIO (assinado) + leitor mínimo, sem outro app aberto ----
+# Os dois blocos abaixo são os módulos oficiais assinados de namazso/PawnIO.Modules 0.2.12 (LGPL-2.1), compactados.
+$global:TempModules = @{
+    amd = 'H4sIAAAAAAACA+1aC0yTVxS+LcWCqFRFLAyVh0gzQXDTicy5MZWBiDIjWOMmYHm04gMRI2p8bT6IiugQYb7GNp24OB+MZDgZIcY5onOaAdr5nJFpiW4WRrJuKh3Scww9cv3bWtwj/gk5/e5/7z333POde8+9P0zM2PJwL13yIcfVQVWNc6ZOGaR2DprJel1o6h6d6j6/KWhifFlETcokmWtBnKZgwcaujQNGhFWOXh6t66Mdq1w8fZr02o9NLzdM2L0x8cro64blvWvuNJ9SGjLiD97yXe+YUBue/1lQQ3zcLwfOTJtfNH3z6CvFhRdL/Fx7DQrW1oZ0cXvtyEq3gGuL04ff3JUSv+5SoseogP5ZeXmfXKodeN5/VXbqqmGeBYn+t2/UTNyd8EfFT2uuOlbc3skkK8Kj74pqRm6dODckvVfN0djlm0QZMVN//Tg4f8dJj133JL8pjfIXGtIaLowdot2a32gsLN1Smvvu3bp174W/FFtYsrTgrcLCEUvqjx78fe2Y7H5lZ6TThv6VN3BG15hS5dlVE1LdJ+9VndhSFR+5bdvu9ctG5u6NK5Z6nFWEnVs2qXJyUe814brw/ZWHL624+3aue9zg4bM8qmcYpcfEB6Lf7+n96nnnC5VL/fcPeT3wvnpD7Yk7O5qlFxXrSyIymypUxXknv4n+Yc8p9/U9y5IamvX6xGHveMR+Wr9q5HjfyzVh6cYrh5YpfIZ+1c/oefBc7aVr+fvGnN/WmPDFlMKvVbI9jdrTN3SVPpcjqjdPiNqwpe7F7uNd0mLCagPH1f+ZG1unDVkxXH+1PvhzB7+Dx7d+P664h2+D1kuUFNb8nXzJ9qTRxYqZN/K+jZxel1Mw6d5HeWeUUdr95VMXxRcFMHa90cWFMScmFzG2chBjD8uK9jFW7MPYKMbYlNa/jR38nevN2KZWqfVkbFerzO7L2AFmeipAHgd5GmQdyNsgxSKTdGmVA5hmniprdkJmSlJywpwFme3hgjlzAS7K1GSltL1WZSzUJLPWX21V2n60vWQZKk2Cat7cVE2aqXHyonmZye1LTX2YitNSshKSMlVqlpwyc2FaQkamZm4WY2OY+dMfZBRIB5DeIN1JuRxkV5BGkENAeoIMAdmD9MfToyDSXaCeE9EXaGE7qY3tHG1sJ7GxnYjTTkLqBxJsb39ifWeQMlLuA7LqgbHtEeof/TbITnojQa/d7DfaNo7NLZbZL+PZb6NeecuT7fcC+bOpmtGZxH838v5NTry6kHpyMj7GGTevXE7Kx5H6XpxxYHt/P9/V9TubTrtzxkf5Fkji39L5LSe85umRP6WeWAv1yJ5Sj+6+qT86v/9W/ojszB8sN8A46LikJC4Z07u2j0ssdyNxzPPbY/25msc55WkAZ93HfVQL/dpuj2uH+rvZaI+edWyPhGNPMLHn3FPa40r0Y7/VpF8HMn8KTpw4kHHx8g20ow9ph3qDiT2hFu7TFu8XxG5r+3XqpH5bG1Q9FCMB+oFUC+27fqZ2I0i7EM564EvGR9cRbK93eHL803Y9yHu6fhk469dikWXr8DhihxeZDwWxqyvBAY/Fs+nB+R4I8g3OvknXRycL10ln4l8JGXcQiQdq/2Ayv3pOfGI5jUcD2Qd5544+ZD78rJwPmcB5RS6w/kRgPsjRJxLQh7xWiGwbL7bXgRxP1vdymEfsRw0Yx6UELMb8GjDaHwoY/a8AjOcjOeAuyC/AyDNDizmfdC3mftUCfrSOA8Z5Lm8xz19kAn5Cf2QI+IPOX474yfNP6yvF5vPtR/aDDdgvYFwvsgEvEZn7Y6nI3B+3mCnu0B86wKGP/Cmqau8PCWD0Rx/A6I8kwOgPFWD0RzJg9EcKYPRHKmD0RxrgEsBqwEWANYBzAM8CnA04HbAa8HzASsAfiE04EnA+4FDA2wArAH8IGM9H2wE7Ad4B2AB592HAOsBHAGsBlwKuBvwlYDwflAEuwfOoDOwH7AM4B7Av4GzAgwGrH5ivizze9e8k3heJrOO9WmTOezfCe+RlDuFlNuEl8h55h7xH3iHvkXfI+zTCezXhvYbwfhbhfTrhPfJMS3iFvEdeIO+RB8h75AHyHnmAvEceIO+RB8h75AHy3loeUP/y8i+aX2D94XbKvzAPqbZyXCHPaFwhnPe89iKOfjrv3VvX5fb3Mbx8isar9LH7INMePUQgL6X5Ec0/nTj3AKHNpvpC+aIv2GNzviiQ9/HOe3qSZwvZaW2ejePRCeShEpKX8/IN7IfqsXecip9RnDIr45Q9j9NOiVNvQ+fGqdD9AO+e0dZ4FAvEo9C5kHfueb4P/jfjy9L7F94+YbDT9whryxUcfjuQ8YZYye/Ouv+xNI6ihO5djB3f9/rKOuYnb706RtYrS+9deN87Ev8hf0v+Z/5WkPlG+5Ofx5Nd5tfWfYxx5seRc59r6b7Bi0tvC8fx6Pv3dfN1osv7a5MaIxqqnlav0H7x2P8D3DC/PxTaR2zNyyJvmuvRd5KeUKJHx/kuoSP7IO8cRedPbuF31S4C31Upv5EHfUG+QuJJLdDOk3w3s1e+Yul+JOfYybuHp/XDQcaAHEvu5ZJAzgGpATkbvyeBHAoSv4uFET2pVvZH2/uDzCbl2M88sv6nkH6F+qPr6t8gECqEnCkAAA=='
+    intel = 'H4sIAAAAAAACA+2Xf1BUVRTHL8vCLruCELguwUBgFBAxGAIrMPEjwwVSwFhZiiBaQHBANn4kWjSL4Aj5I2v9gQTpIDjKBMViRVGJQg2Y2IRNEpCxwcCKlLIaPwzZEM514uZ1F0T/amfenP28d+4959x3vu/dhxgIObCtcpyiQ5L3Xq27sF8QVVNTZJVrEb+xovj6yTqG2nlQ5WTWpXzzNXFgudfaXdIk9vuGp8afFSGZW4LscHQ7L6rahyXZk90md/E/GivaFrIjfiJZ8HRri9MNVzO154kqUaVBS3t7akz55wbOLw51/Cht5dYOr7AR3wyLtNhfsmnVlhpF/VchRtyVGqeji37YuFX2c/+76hOuHn/G+XlUvd3GuBgjWrqUV29u2dLvwPywxO5Vk2+MPgjYEtpsIPEsCvrtVMMjvgFCduWFhu86vy4IKtFcryoSdIq7y895NfFWTRaMRzWnnpN3NXlV3bwVvP5A9qVER2VTDke5vXOPemf6x965Z2Q31IecFFcWVy6vsUtgXVbsrrPS29ob9O1Z98iYrLdkF/UP5aUubhdwIn55Uth8RNSVz1WmZeav+Htk7ZnQ9DcK82IU6et+OqgazGz947K3e2X/4Prfzd3rGjWv50X3HPZzYXZk+CQNLU/i+E1UsEUjrFjfvoqIbvuKfX3h8hTbsiBW7uC4scc7dds9NO9J13WclimGeJlpA9cKui/1lhfZDlp8VOD6Gdtqc++SK5YxA6MHCn4te5kbrRzuesZTdHpflc1op9x+JIa3bXSyKvcV2RgzYonfp9UGXmsOro58alwYfPL8eP5fdpLru8InXHdcLQ0T+AfEimU9GxiJX4SWvZSkUXwpNEdIOczlIsRGnyCEbvP0IUdIaoaQ79S5F6aO1LscRzgIbbo9xgShXDTz2w1WDrYU7LGpwxalpEuyUuMyEuMT4tIyMwA3Z6RkJU6zRJqdkoCm/k27TP+Zvog2JGbFxWdIkhF6Ds3+2YANBqsP9jGwPOI8HywHrAasK9hHwbqBNSHmo8VxJCxPix+biOei4zjWPMcZzHMcc57j9CjjmIS/C8ELfT+xvxFYU+K8HdjGW5rpn7b58X17YoHiCiHugtWvmV8eeyd1q9+UVv884/In712/NdieGTeNEaH/RcT1QIpeuYQfn8gPUfKmnecT558n/K0peeDxDsvsC/pK1d/zKPmR/eZC6F/X9a0n+poWh3+fccJ1jGN6n3FUEzPzkeurTT+4viCwUsp90SPmswd7nHF3f0TxzwH/EHy/wbbAejgDFwLvxOOAzwMnAw8Ai4FV+PkBHA6JC4CLgR2BS4H5wOXAbOAK4DHQYzWwCrgWuANYzxDqATYErgdmAR8HZgMXA5sCFwKbAecAmwMnA1sAi4H5wEJgS2ABsBWwI7C1IfG8AWYD2wGPQR8LgFXAK4E7gL1x/cA+hrP15o/rBw7A9QMH4vqB1+D6gcNw/cDhuH7gWsPZ7w9tffmgdDGG5qaLFjRbFxxCF7iPC4k+zSH6FOsC9ynWBe5LrAvch1gXuA+xLnAfYl3c6QvN7HXHupjrOpPrtwzrmvJ+5xD+HsQ4N8q89sQ8ZH6PE+uva15uDykvN8p12ng9Snxy3Y2ntnb/3l+Q+4oxuM+kHlj/2d/M7HBcie8CPJ7UFT5PvtfYtPfn+Iw/Xg9/Sj32UI81MZ+2+sh1xflfI/Inx3EJP76OdZpS9kd6RBw+kY+Ksp44PpP4zjClPNfwPGSchdYp4yHpFM1Rp+h/nT4QnTaOLaxOtX1n0vbJ89Ufg6I/Wp42Wt7v5Pz6lPl0fX+QcRoofUHL4859Gp793XFM3nZ2RLraeKHj4uv/AC5SDlxMFQAA'
+}
+# roda elevado, só lê sensores e fecha junto com o CEBEP
+$global:TempHelper = @'
+$ErrorActionPreference = 'Stop'
+$env:PSModulePath = "$PSHOME\Modules"
+try {
+    $view = [IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting($map).CreateViewAccessor()
+} catch { exit 1 }
+function send($o) {
+    $o.t = [DateTime]::UtcNow.Ticks
+    $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json $o -Compress -Depth 4))
+    if ($bytes.Length -lt 8000) { $view.Write(0, [int]$bytes.Length); $view.WriteArray(4, $bytes, 0, $bytes.Length) }
+}
+try {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class CebepIo {
+    [DllImport("kernel32", CharSet = CharSet.Unicode)] public static extern IntPtr LoadLibrary(string path);
+    [DllImport("PawnIOLib.dll")] public static extern int pawnio_open(out IntPtr handle);
+    [DllImport("PawnIOLib.dll")] public static extern int pawnio_load(IntPtr handle, byte[] blob, IntPtr size);
+    [DllImport("PawnIOLib.dll", CharSet = CharSet.Ansi)] public static extern int pawnio_execute(IntPtr handle, string name, ulong[] input, IntPtr inputSize, ulong[] output, IntPtr outputSize, out IntPtr returned);
+}
+"@
+    $dir = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO' -ErrorAction SilentlyContinue).InstallLocation
+    if (-not $dir) { $dir = Join-Path $env:ProgramFiles 'PawnIO' }
+    if ([CebepIo]::LoadLibrary((Join-Path $dir.Trim('"') 'PawnIOLib.dll')) -eq [IntPtr]::Zero) { throw 'Driver PawnIO não encontrado.' }
+    $packed = New-Object IO.MemoryStream(, [Convert]::FromBase64String($module))
+    $plain = New-Object IO.MemoryStream
+    (New-Object IO.Compression.GZipStream($packed, [IO.Compression.CompressionMode]::Decompress)).CopyTo($plain)
+    $blob = $plain.ToArray()
+    $handle = [IntPtr]::Zero
+    if ([CebepIo]::pawnio_open([ref]$handle) -ne 0) { throw 'O driver PawnIO não abriu. Reinicie o PC.' }
+    if ([CebepIo]::pawnio_load($handle, $blob, [IntPtr]$blob.Length) -ne 0) { throw 'Este processador não é compatível com a leitura.' }
+    function read([string]$call, [uint64]$address) {
+        $in = [uint64[]]@($address); $result = [uint64[]]@(0); $count = [IntPtr]::Zero
+        if ([CebepIo]::pawnio_execute($handle, $call, $in, [IntPtr]1, $result, [IntPtr]1, [ref]$count) -ne 0) { throw 'O sensor do processador não respondeu.' }
+        $result[0]
+    }
+    $lock = $null
+    if ($vendor -eq 'amd') { try { $lock = New-Object Threading.Mutex($false, 'Global\Access_PCI') } catch {} }
+    $disks = @(); $tick = 0
+    while ((Get-Process -Id $parent -ErrorAction SilentlyContinue) -and $view.ReadByte(8191) -eq 0) {
+        $cpu = $null
+        if ($vendor -eq 'amd') {
+            $held = $false
+            if ($lock) { try { $held = $lock.WaitOne(200) } catch [Threading.AbandonedMutexException] { $held = $true } }
+            if ($held -or -not $lock) {
+                try { $raw = read 'ioctl_read_smn' 0x59800 } finally { if ($held) { $lock.ReleaseMutex() } }
+                $cpu = (($raw -shr 21) -band 0x7FF) * 0.125
+                if (($raw -band 0x80000) -or ($raw -band 0x30000) -eq 0x30000) { $cpu -= 49 }
+                $cpu -= $offset
+            }
+        } else {
+            $max = ((read 'ioctl_read_msr' 0x1A2) -shr 16) -band 0xFF
+            $cpu = $max - (((read 'ioctl_read_msr' 0x1B1) -shr 16) -band 0x7F)
+        }
+        if ($cpu -le 0 -or $cpu -ge 125) { $cpu = $null }
+        if ($tick % 15 -eq 0) {
+            $disks = @(Get-PhysicalDisk -ErrorAction SilentlyContinue | ForEach-Object { $disk = $_; $c = $disk | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue; if ($c.Temperature -gt 0) { @{ name = "$($disk.FriendlyName)"; value = [int]$c.Temperature } } })
+        }
+        $tick++
+        if ($null -ne $cpu) { send @{ cpu = [Math]::Round($cpu, 1); disks = $disks } }
+        Start-Sleep -Seconds 2
+    }
+} catch { send @{ error = "$($_.Exception.Message)" } }
+'@
+$global:TempMap = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateOrOpen("Local\CEBEP-Temp-$PID", 8192)
+
+function global:Test-PawnIo {
+    $dir = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO' -ErrorAction SilentlyContinue).InstallLocation
+    if (-not $dir) { $dir = Join-Path $env:ProgramFiles 'PawnIO' }
+    Test-Path -LiteralPath (Join-Path $dir.Trim('"') 'PawnIOLib.dll')
+}
+function global:Install-PawnIo {
+    if (-not (Ask "Instalar o driver PawnIO 2.2.0?`n`n- É um driver assinado, de código aberto, não é feito pela CEBEP.`n- Não abre janela nem deixa programa rodando.`n- O Windows vai pedir permissão de administrador.")) { return }
+    $global:IsBusy = $true; $global:CancelOperation = $false
+    $workDir = Join-Path $global:TempRoot ([guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Path $workDir -Force | Out-Null
+        $setup = Join-Path $workDir 'PawnIO_setup.exe'
+        Receive-File -Url 'https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe' -Destination $setup -DisplayName 'PawnIO'
+        if (-not (Test-Sha256 -Path $setup -Expected '1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032')) { throw 'Falha de integridade SHA-256. Nada foi instalado.' }
+        $process = Start-Process -FilePath $setup -PassThru
+        while (-not $process.HasExited) { Set-UiStatus 'Instalando o driver...' 100; Start-Sleep -Milliseconds 200 }
+    } catch {
+        [void][Windows.MessageBox]::Show($_.Exception.Message, 'CEBEP', 'OK', 'Error')
+    } finally {
+        Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
+        $global:IsBusy = $false; Set-UiStatus 'Pronto.' 0
+    }
+}
+function global:Enable-Temperatures {
+    if ($global:IsBusy) { return }
+    if (-not (Test-PawnIo)) { Install-PawnIo; if (-not (Test-PawnIo)) { return } }
+    $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+    if ($cpu.Manufacturer -match 'AMD') { $vendor = 'amd' } elseif ($cpu.Manufacturer -match 'Intel') { $vendor = 'intel' } else { Set-UiStatus 'Processador não compatível.'; return }
+    # alguns Ryzen antigos informam um valor deslocado
+    $offset = if ($cpu.Name -match '(1600X|1700X|1800X)') { 20 } elseif ($cpu.Name -match '2700X') { 10 } elseif ($cpu.Name -match 'Threadripper (19|29)') { 27 } else { 0 }
+    $view = $global:TempMap.CreateViewAccessor()
+    try {
+        $view.Write(8191, [byte]0); $view.Write(0, [int]0)
+        $head = "`$parent = $PID; `$map = 'Local\CEBEP-Temp-$PID'; `$vendor = '$vendor'; `$offset = $offset; `$module = '$($global:TempModules[$vendor])'`n"
+        $code = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($head + $global:TempHelper))
+        Start-Process (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -Verb RunAs -WindowStyle Hidden -ArgumentList "-NoProfile -EncodedCommand $code"
+        Set-UiStatus 'Ativando. A temperatura aparece em alguns segundos.'
+    } catch { Set-UiStatus 'Permissão de administrador não concedida. Nada foi ativado.' }
+    finally { $view.Dispose() }
+}
+# com o CEBEP elevado, abre os outros programas como usuário comum
+function global:Start-AsUser([string]$Path) {
+    if ($global:IsElevated) { Start-Process explorer.exe "`"$Path`"" } else { Start-Process -FilePath $Path }
+}
+function global:Set-AdminMode {
+    if ($global:IsBusy) { return }
+    if ($null -eq (Get-Pref 'admin_sempre')) { Set-Pref 'admin_sempre' 0 }
+    if ("$(Get-Pref 'admin_sempre')" -eq '1' -and $global:IsElevated) {
+        if (Ask "Parar de abrir o CEBEP como administrador?`n`nVale a partir da próxima abertura.") { Set-Pref 'admin_sempre' 0; Show-Page 'monitor' }
+        return
+    }
+    $answer = [Windows.MessageBox]::Show("Abrir o CEBEP sempre como administrador?`n`nSIM: o app reabre agora e a temperatura liga sozinha. O Windows ainda pede uma confirmação a cada abertura.`n`nNÃO: liga a temperatura só desta vez.`n`nTudo o que o app abrir ou instalar também terá mais permissões.", 'CEBEP', 'YesNoCancel', 'Question')
+    if ($answer -eq 'No') { Enable-Temperatures; return }
+    if ($answer -ne 'Yes') { return }
+    if (-not (Test-PawnIo)) { Install-PawnIo; if (-not (Test-PawnIo)) { return } }
+    Set-Pref 'admin_sempre' 1
+    if ($global:IsElevated) { Enable-Temperatures; Show-Page 'monitor'; return }
+    try { Start-AsAdmin } catch { Set-Pref 'admin_sempre' 0; Set-UiStatus 'Permissão não concedida. Nada mudou.'; return }
+    $global:Restarting = $true
+    $global:Win.Close()
+}
+function global:Disable-Temperatures {
+    $view = $global:TempMap.CreateViewAccessor()
+    try { $view.Write(8191, [byte]1); $view.Write(0, [int]0) } finally { $view.Dispose() }
+    Set-UiStatus 'Leitura de temperatura desligada.'
+}
+
+$global:PageT = ${function:Show-Page}
+function global:Show-Page {
+    param([string]$Page)
+    if ($global:IsBusy) { return }
+    & $global:PageT $Page
+    if ($Page -ne 'monitor' -or (-not $global:IsAdmin -and $global:Cfg.off.monitor)) { return }
+    # pergunta uma única vez; depois fica no botão "Temperatura"
+    if ($null -eq (Get-Pref 'admin_sempre')) {
+        [void]$global:Win.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::ApplicationIdle, [Action]{ Set-AdminMode })
+    }
+}
+
+try {
+    Show-Page 'home'; $global:Clock.Start()
+    # já elevado e com a opção ligada: a temperatura começa sozinha
+    if ($global:IsElevated -and "$(Get-Pref 'admin_sempre')" -eq '1' -and (Test-PawnIo)) {
+        [void]$global:Win.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::ApplicationIdle, [Action]{ Enable-Temperatures })
+    }
+    # se a janela já foi fechada (reinício de atualização), sai sem mostrar erro
+    if (-not $global:WinClosed) {
+        $global:Win.Add_Closed({ [Windows.Threading.Dispatcher]::CurrentDispatcher.InvokeShutdown() })
+        $global:Win.Show(); [Windows.Threading.Dispatcher]::Run()
+    } elseif (-not $global:Restarting) {
+        Show-Notice 'O app não abriu' 'Clique em Reabrir o app.' 'A janela foi fechada antes de aparecer.'
+    }
+}
+catch {
+    if (-not $global:Restarting) { Show-Notice 'O app não abriu direito' 'Clique em Reabrir o app.' ($_.Exception.Message + "`r`n" + $_.InvocationInfo.PositionMessage) }
+}
 finally { $global:Clock.Stop(); $global:Tray.Visible = $false; $global:Tray.Dispose() }
